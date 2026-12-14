@@ -1,4 +1,4 @@
-# Notas técnicas de vmdock
+# Notas técnicas de VirtualDockerLab
 
 Lo que no se ve leyendo el código: por qué cada pieza está hecha así y qué se midió para decidirlo. Si vas a cambiar algo, lee antes la sección que lo toca.
 
@@ -9,16 +9,16 @@ Lo que no se ve leyendo el código: por qué cada pieza está hecha así y qué 
 | Pieza | Qué hace |
 |---|---|
 | `cloud-init/` | Plantillas con las que la VM se configura sola en el primer arranque: usuario `dvm` (solo clave SSH), Docker Engine del repositorio oficial, `dnsmasq` y el servicio de anuncio. |
-| `scripts/crear-vm.ps1` | Descarga la imagen de Ubuntu, la importa con `ovftool`, ajusta el `.vmx` y espera a que cloud-init termine. |
-| `scripts/configurar-windows.ps1` | Alias SSH, contexto de Docker, tarea programada y aspecto de la consola del panel. |
-| `scripts/docker-vm.ps1` | `encender`, `apagar`, `estado`. SSH lo ejecuta antes de cada conexión para encender la VM si hace falta. |
-| `scripts/compilar.ps1`, `scripts/comun.ps1`, `scripts/hosts-docker.ps1`, `scripts/instalar-cliente-docker.ps1` | Compilación, funciones compartidas, archivo `hosts` de Windows y cliente de Docker sin Docker Desktop. |
-| `instalar.ps1`, `desinstalar.ps1`, `actualizar.ps1`, `migrar-ubuntu.ps1` | Lo que se ejecuta a mano: instalar, quitar, traer una versión nueva del proyecto y subir la VM a otra LTS de Ubuntu. |
-| `pruebas/` | Pruebas de lo que modifica archivos del usuario (`~/.ssh/config`, `~/.docker/config.json`, `hosts`). Solo usan archivos temporales. |
-| `lanzador/iniciar-minimizado.cs` | Abre el panel minimizado y sin quitar el foco. |
+| `scripts/create-vm.ps1` | Descarga la imagen de Ubuntu, la importa con `ovftool`, ajusta el `.vmx` y espera a que cloud-init termine. |
+| `scripts/configure-windows.ps1` | Alias SSH, contexto de Docker, tarea programada y aspecto de la consola del panel. |
+| `scripts/docker-vm.ps1` | `start`, `stop`, `status`. SSH lo ejecuta antes de cada conexión para encender la VM si hace falta. |
+| `scripts/build.ps1`, `scripts/common.ps1`, `scripts/hosts-docker.ps1`, `scripts/install-docker-client.ps1` | Compilación, funciones compartidas, archivo `hosts` de Windows y cliente de Docker sin Docker Desktop. |
+| `install.ps1`, `uninstall.ps1`, `update.ps1`, `upgrade-ubuntu.ps1` | Lo que se ejecuta a mano: instalar, quitar, traer una versión nueva del proyecto y subir la VM a otra LTS de Ubuntu. |
+| `tests/` | Pruebas de lo que modifica archivos del usuario (`~/.ssh/config`, `~/.docker/config.json`, `hosts`). Solo usan archivos temporales. |
+| `launcher/start-minimized.cs` | Abre el panel minimizado y sin quitar el foco. |
 | `panel/` | El panel: aplicación de consola en C# con Spectre.Console. |
 
-Los datos de cada equipo están en `%LOCALAPPDATA%\docker-vm\`: `config.json` (rutas de `vmrun.exe` y del `.vmx`, IP), `panel.log`, `panel-ventana.txt` (posición de la ventana) y `ventana-lanzada.txt` (marca para no pedir el panel dos veces seguidas).
+Los datos de cada equipo están en `%LOCALAPPDATA%\docker-vm\`: `config.json` (rutas de `vmrun.exe` y del `.vmx`, IP), `panel.log`, `window.txt` (posición de la ventana) y `panel-launched.txt` (marca para no pedir el panel dos veces seguidas).
 
 ## Cómo llega `docker` a la VM
 
@@ -29,7 +29,7 @@ Match originalhost docker-vm !exec "powershell ... -EncodedCommand <base64>"
     ProxyCommand powershell ... -Command exit 1
 ```
 
-La orden llama a `powershell.exe` por su ruta completa (con solo `powershell`, `cmd.exe` ejecutaría antes un `powershell.cmd` que hubiera en la carpeta desde la que se usa `docker`) y ejecuta `docker-vm.ps1 encender`: si la VM responde, termina en ~0,2 s; si está apagada, la enciende con `vmrun start ... nogui` y espera al puerto 22.
+La orden llama a `powershell.exe` por su ruta completa (con solo `powershell`, `cmd.exe` ejecutaría antes un `powershell.cmd` que hubiera en la carpeta desde la que se usa `docker`) y ejecuta `docker-vm.ps1 start`: si la VM responde, termina en ~0,2 s; si está apagada, la enciende con `vmrun start ... nogui` y espera al puerto 22.
 
 - **Por qué va codificada.** El cliente SSH de Windows ejecuta `exec` con `cmd.exe` y el de Git para Windows con `sh`. No hay forma de entrecomillar una ruta con espacios que valga para los dos (se probaron cuatro variantes). `-EncodedCommand` es una sola palabra sin comillas. `-OutputFormat Text` y `$ProgressPreference = 'SilentlyContinue'` evitan que PowerShell escriba `#< CLIXML` en la salida de error de cada comando.
 - **Por qué va negada (`!exec`).** Si el script no enciende la VM (no pudo, Windows está cerrando la sesión, hay una migración en marcha), SSH intentaría de todos modos conectar con una VM apagada, y `docker` pasa `ConnectTimeout=30` y reintenta: 66 s medidos hasta ver el error. Con la condición negada, el bloque solo se aplica cuando la orden falla, y su `ProxyCommand` corta la conexión en el acto: `docker` informa en unos 2 s, con el mensaje del script. Cuando la orden termina bien el bloque no se aplica y la conexión es la normal.
@@ -44,7 +44,7 @@ Causa, medida: si Windows no logra resolver por ARP la dirección de la VM (porq
 
 Lo que **no** funciona: reintentar la conexión ni llamar a `SendARP` (también se queda esperando).
 
-Solución: la VM se anuncia. `docker-vm-anunciar.service` hace varios `ping` a la dirección de Windows en cuanto hay red; para eso la VM pregunta por ARP quién es Windows, y con esa pregunta Windows aprende la dirección de la VM. La misma prueba antes y después: 65,6 s → 13,8 s.
+Solución: la VM se anuncia. `docker-vm-announce.service` hace varios `ping` a la dirección de Windows en cuanto hay red; para eso la VM pregunta por ARP quién es Windows, y con esa pregunta Windows aprende la dirección de la VM. La misma prueba antes y después: 65,6 s → 13,8 s.
 
 El servicio solo actúa al arrancar. Si la red de la VM se corta estando encendida (por ejemplo al conectar una VPN que reinicia los adaptadores de VMware), la espera de ~1 minuto puede repetirse.
 
@@ -52,15 +52,15 @@ El servicio solo actúa al arrancar. Si la red de la VM se corta estando encendi
 
 Requisito: que abrirlo no saque a nadie de un juego a pantalla completa.
 
-- **Tarea programada.** El panel no puede ser hijo del proceso que encendió la VM (un `docker` cualquiera), porque moriría con él. `docker-vm.ps1` ejecuta la tarea `docker-vm - ventana indicadora` y esta lanza el panel en la sesión del usuario.
+- **Tarea programada.** El panel no puede ser hijo del proceso que encendió la VM (un `docker` cualquiera), porque moriría con él. `docker-vm.ps1` ejecuta la tarea `docker-vm - panel` y esta lanza el panel en la sesión del usuario.
 - **Lanzador propio.** `CreateProcess` con `SW_SHOWMINNOACTIVE` hace que la consola nazca minimizada, sin el parpadeo de crearla y minimizarla después.
-- **El lanzador tiene que seguir vivo ~3 s** (`/devolver-foco:3000`). Si termina al instante, la consola nueva se queda con el foco del teclado aunque esté minimizada y no se vea: lo que se escribe va al panel. Medido cuatro veces alternando: 1,4 s con el foco robado si termina al instante, ningún cambio de foco si sigue vivo. Durante esos segundos además vigila: si la consola nueva llegara a quedarse con el foco estando minimizada, se lo devuelve a la ventana anterior. En las mediciones esa devolución no llegó a hacer falta.
+- **El lanzador tiene que seguir vivo ~3 s** (`/return-focus:3000`). Si termina al instante, la consola nueva se queda con el foco del teclado aunque esté minimizada y no se vea: lo que se escribe va al panel. Medido cuatro veces alternando: 1,4 s con el foco robado si termina al instante, ningún cambio de foco si sigue vivo. Durante esos segundos además vigila: si la consola nueva llegara a quedarse con el foco estando minimizada, se lo devuelve a la ventana anterior. En las mediciones esa devolución no llegó a hacer falta.
 - **Consola clásica (`conhost`), no Windows Terminal.** Terminal ignora la orden de abrirse minimizado y, al compartir un solo proceso entre todas sus ventanas, toma el foco.
 - **Una sola petición.** `docker` abre a veces dos conexiones SSH casi a la vez; una marca de tiempo impide pedir el panel dos veces en 5 s, y el panel usa un mutex para no duplicarse.
 
 ## Aspecto de la consola
 
-`conhost` lee su configuración de `HKCU\Console\<título inicial>`; el lanzador fija ese título con `/titulo:docker-vm`.
+`conhost` lee su configuración de `HKCU\Console\<título inicial>`; el lanzador fija ese título con `/title:docker-vm`.
 
 - **Consolas, no Cascadia.** En la consola clásica, Cascadia Mono deja las líneas de recuadro punteadas a cualquier tamaño; Consolas las une.
 - **Símbolos.** Con Consolas, un símbolo que la fuente no tiene sale como un recuadro si va solo en su tramo de color (pasó con `❯`, `▶` y `↻`). El panel solo usa símbolos que Consolas trae o que se dibujan bien aun yendo solos: `► » ● ○ ◆ ■ ✚ ✖ ♥ ‖ → ↑ ↓` y los bloques `█ ▁▂▃▄▅▆▇` de las barras.
@@ -79,7 +79,7 @@ El manejador de consola no sirve para esto: Windows no entrega `CTRL_LOGOFF_EVEN
 - `WM_QUERYENDSESSION` solo pregunta, y el usuario todavía puede cancelar: el panel no apaga nada, únicamente anota el motivo de la espera con `ShutdownBlockReasonCreate`.
 - `WM_ENDSESSION` con la sesión terminando de verdad: pide el apagado y no devuelve el control hasta que la VM está apagada (hasta 150 s), que es lo que hace esperar a Windows. Si llega con el fin de sesión cancelado, solo retira el motivo.
 - Si quien pregunta es un instalador que quiere cerrar programas (`ENDSESSION_CLOSEAPP`, el Restart Manager), la VM no se toca.
-- Al terminar la sesión deja la marca `fin-de-sesion.txt`: durante 2 minutos `docker-vm.ps1` se niega a encender la VM, para que un programa que siga llamando a `docker` no la reviva en plena salida.
+- Al terminar la sesión deja la marca `session-ending.txt`: durante 2 minutos `docker-vm.ps1` se niega a encender la VM, para que un programa que siga llamando a `docker` no la reviva en plena salida.
 
 Probado enviando esos mensajes a la ventana: cancelado, la VM sigue encendida; instalador, sigue encendida; fin real, apagada en 1,2 s y un `docker ps` posterior no la reenciende. No probado con un apagado real de Windows.
 
@@ -92,11 +92,15 @@ Probado enviando esos mensajes a la ventana: cancelado, la VM sigue encendida; i
 
 ### Usar `docker` justo después de cerrar el panel
 
-Al pedir el apagado se deja la marca `apagando.txt`. Si `docker-vm.ps1 encender` la encuentra reciente, no se fía de que la VM todavía conteste: espera a que VMware la dé por apagada y la enciende de nuevo. Medido: `docker ps` inmediatamente después de cerrar el panel responde en unos 15 s, con la VM y el panel otra vez arriba.
+Al pedir el apagado se deja la marca `stopping.txt`. Si `docker-vm.ps1 start` la encuentra reciente, no se fía de que la VM todavía conteste: espera a que VMware la dé por apagada y la enciende de nuevo. Medido: `docker ps` inmediatamente después de cerrar el panel responde en unos 15 s, con la VM y el panel otra vez arriba.
 
 ## Posición de la ventana
 
 Se guarda al mover la ventana y al cerrarla, y se restaura al abrir sin sacarla de minimizada (`SetWindowPlacement`). Mientras la ventana está visible se usa su posición real, porque `GetWindowPlacement` no refleja una ventana acoplada a media pantalla y, de una maximizada, da la posición anterior. Si el monitor guardado no está conectado no se restaura nada, y la posición se conserva por si vuelve.
+
+## La vista del log
+
+El log se abre con las últimas 500 líneas, que salen de `docker logs --tail 500 -f` y siguen en vivo. Cuando el usuario sube hasta la primera línea cargada, o pulsa `Inicio`, lo anterior se pide con `docker logs --until <marca de tiempo de la primera línea cargada>`, hasta 200 000 líneas en total; si el log es más largo, el panel lo dice. Las líneas se ordenan por las marcas de tiempo del propio Docker (`--timestamps`) y no por su orden de llegada, porque stdout y stderr llegan al panel por tuberías distintas y se perdería su orden relativo. Si el contenedor se elimina mientras su log está abierto, las líneas ya cargadas se quedan en pantalla.
 
 ## Red y nombres
 
@@ -106,22 +110,22 @@ Se guarda al mover la ventana y al cerrarla, y se restaura al abrir sin sacarla 
 
 ## Tropiezos del instalador encontrados al probarlo
 
-- `vmrun upgradevm` termina la actualización en un par de segundos pero a veces no devuelve el control (visto en Workstation 26). `crear-vm.ps1` espera a que cambie la versión de hardware en el `.vmx` y entonces cierra `vmrun`.
-- En Windows PowerShell 5.1 con `$ErrorActionPreference = 'Stop'`, redirigir la salida de error de un programa externo (`2>&1` o `2>$null`) convierte lo que escriba ahí en un error que aborta. Los programas externos se llaman con `Invoke-Nativo`, en `scripts/comun.ps1`.
+- `vmrun upgradevm` termina la actualización en un par de segundos pero a veces no devuelve el control (visto en Workstation 26). `create-vm.ps1` espera a que cambie la versión de hardware en el `.vmx` y entonces cierra `vmrun`.
+- En Windows PowerShell 5.1 con `$ErrorActionPreference = 'Stop'`, redirigir la salida de error de un programa externo (`2>&1` o `2>$null`) convierte lo que escriba ahí en un error que aborta. Los programas externos se llaman con `Invoke-Native`, en `scripts/common.ps1`.
 - Una cadena vacía pasada a `ssh-keygen -N` se pierde o se convierte en comillas literales según la versión de PowerShell; la clave se crea con `Start-Process` y la línea de argumentos completa.
 
 ## Versiones y actualizaciones
 
-- **Ubuntu.** `crear-vm.ps1` consulta `https://changelogs.ubuntu.com/meta-release-lts`, la lista de versiones LTS que publica Canonical, y elige la más reciente con soporte; con `-Ubuntu` se fija otra. El repositorio de Docker se escribe con el nombre en clave que da el propio sistema (`VERSION_CODENAME`), así que la plantilla de cloud-init no depende de la versión.
-- **Sistema de la VM.** `docker-vm-actualizar` (temporizador de systemd, 3 minutos tras arrancar, como mucho cada `DIAS`). Es un servicio de tipo `simple` con un `ExecStop` que espera a su proceso: así el apagado de la VM no corta una instalación de paquetes a la mitad. Durante la pasada los paquetes de Docker van retenidos con `apt-mark hold`, porque actualizarlos reinicia el motor y cortaría una construcción o unos contenedores recién arrancados; una marca permite deshacer la retención si la pasada se corta.
-- **Docker.** Al final de esa pasada se descarga la versión nueva de Docker, si la hay, y se deja la marca `docker-pendiente`. En el siguiente arranque, `docker-vm-actualizar-docker.service` la instala antes de `sockets.target`: SSH y Docker se activan por socket, así que hasta que termina nadie puede estar usando Docker, y Windows, que espera al puerto 22, solo espera un poco más. Medido bajando Docker de 29.10.2 a 29.10.1 en VMs de prueba: 14,2 s hasta SSH frente a 9,2 s de un arranque normal en Ubuntu 24.04, y 14,0 s frente a 11,6 s en 26.04; los contenedores con reinicio automático arrancan una sola vez, ya con la versión nueva. Hicieron falta tres cosas para instalar tan pronto en el arranque:
+- **Ubuntu.** `create-vm.ps1` consulta `https://changelogs.ubuntu.com/meta-release-lts`, la lista de versiones LTS que publica Canonical, y elige la más reciente con soporte; con `-Ubuntu` se fija otra. El repositorio de Docker se escribe con el nombre en clave que da el propio sistema (`VERSION_CODENAME`), así que la plantilla de cloud-init no depende de la versión.
+- **Sistema de la VM.** `docker-vm-update` (temporizador de systemd, 3 minutos tras arrancar, como mucho cada `DAYS` días). Es un servicio de tipo `simple` con un `ExecStop` que espera a su proceso: así el apagado de la VM no corta una instalación de paquetes a la mitad. Durante la pasada los paquetes de Docker van retenidos con `apt-mark hold`, porque actualizarlos reinicia el motor y cortaría una construcción o unos contenedores recién arrancados; una marca permite deshacer la retención si la pasada se corta.
+- **Docker.** Al final de esa pasada se descarga la versión nueva de Docker, si la hay, y se deja la marca `docker-pending`. En el siguiente arranque, `docker-vm-update-docker.service` la instala antes de `sockets.target`: SSH y Docker se activan por socket, así que hasta que termina nadie puede estar usando Docker, y Windows, que espera al puerto 22, solo espera un poco más. Medido bajando Docker de 29.10.2 a 29.10.1 en VMs de prueba: 14,2 s hasta SSH frente a 9,2 s de un arranque normal en Ubuntu 24.04, y 14,0 s frente a 11,6 s en 26.04; los contenedores con reinicio automático arrancan una sola vez, ya con la versión nueva. Hicieron falta tres cosas para instalar tan pronto en el arranque:
   - Un `policy-rc.d` temporal, para que la instalación no intente arrancar servicios: Docker arranca después, en su orden normal.
   - Quitarle a apt todo lo que pasa por el bus del sistema (D-Bus): el aviso a PackageKit de `DPkg::Post-Invoke` y los bloqueos de apagado y de suspensión (`DPkg::Inhibit-Shutdown`, y `DPkg::Inhibit-Sleep` en apt 3). El bus espera a `basic.target`, que espera a este servicio, así que esas llamadas no terminaban nunca y el servicio agotaba su tiempo. Además se apunta `DBUS_SYSTEM_BUS_ADDRESS` a una dirección inexistente, para que una llamada nueva de una versión futura falle en el acto en vez de esperar.
   - Anunciar la VM a Windows desde el propio script, porque el servicio de anuncio también espera a `basic.target`.
 
-  Hay un solo intento por descarga: si la instalación falla (probado vaciando la caché de paquetes: 12,5 s de arranque), Docker arranca con la versión que tenía y la siguiente pasada lo prepara de nuevo. El servicio tiene un límite de 75 s y un `ExecStopPost` que retira el `policy-rc.d` pase lo que pase; con la instalación colgada adrede, la VM quedó accesible a los 85 s, dentro de los 90 s que espera Windows. `docker-vm-actualizar ahora` lo actualiza todo en el momento.
-- **Este proyecto.** El archivo `VERSION` es lo que se compara. El panel lo lee de `raw.githubusercontent.com` como mucho una vez al día (guarda el resultado en `actualizacion.json`) y solo avisa. `actualizar.ps1` hace `git merge --ff-only`, de modo que nunca pisa cambios locales, y cierra el proceso del panel sin pasar por su cierre normal para no apagar la VM. `config.json` guarda la versión que quedó instalada: si la instalación falla después de descargar, el código va por delante de lo instalado, y al repetir `actualizar.ps1` se termina. Ahí se guarda también si el contexto de Docker debe quedar activo (`-NoActivarContexto`), para que una actualización no lo cambie.
-- **Subir de LTS.** `migrar-ubuntu.ps1` se apoya en una instantánea de VMware tomada con la VM apagada. La actualización corre dentro de la VM como unidad transitoria de systemd (no depende de la conexión SSH, que puede caerse durante el proceso) y deja su código de salida en un archivo que el script consulta. Va en dos fases con un reinicio en medio (`dist-upgrade`, reinicio, `do-release-upgrade`), porque `do-release-upgrade` se niega a empezar con un reinicio pendiente. La vuelta a la instantánea está en un `finally`, así que también ocurre si se interrumpe con `Ctrl+C`; y el script no empieza si encuentra una instantánea de una migración anterior. Mientras dura existe la marca `migrando.txt` con el identificador del proceso que migra; mientras ese proceso siga vivo, `docker-vm.ps1` se niega a encender la VM.
+  Hay un solo intento por descarga: si la instalación falla (probado vaciando la caché de paquetes: 12,5 s de arranque), Docker arranca con la versión que tenía y la siguiente pasada lo prepara de nuevo. El servicio tiene un límite de 75 s y un `ExecStopPost` que retira el `policy-rc.d` pase lo que pase; con la instalación colgada adrede, la VM quedó accesible a los 85 s, dentro de los 90 s que espera Windows. `docker-vm-update now` lo actualiza todo en el momento.
+- **Este proyecto.** El archivo `VERSION` es lo que se compara. El panel lo lee de `raw.githubusercontent.com` como mucho una vez al día (guarda el resultado en `update-check.json`) y solo avisa. `update.ps1` hace `git merge --ff-only`, de modo que nunca pisa cambios locales, y cierra el proceso del panel sin pasar por su cierre normal para no apagar la VM. `config.json` guarda la versión que quedó instalada: si la instalación falla después de descargar, el código va por delante de lo instalado, y al repetir `update.ps1` se termina. Ahí se guarda también si el contexto de Docker debe quedar activo (`-NoActivateContext`), para que una actualización no lo cambie.
+- **Subir de LTS.** `upgrade-ubuntu.ps1` se apoya en una instantánea de VMware tomada con la VM apagada. La actualización corre dentro de la VM como unidad transitoria de systemd (no depende de la conexión SSH, que puede caerse durante el proceso) y deja su código de salida en un archivo que el script consulta. Va en dos fases con un reinicio en medio (`dist-upgrade`, reinicio, `do-release-upgrade`), porque `do-release-upgrade` se niega a empezar con un reinicio pendiente. La vuelta a la instantánea está en un `finally`, así que también ocurre si se interrumpe con `Ctrl+C`; y el script no empieza si encuentra una instantánea de una migración anterior. Mientras dura existe la marca `upgrading.txt` con el identificador del proceso que migra; mientras ese proceso siga vivo, `docker-vm.ps1` se niega a encender la VM.
 
 ## Límites conocidos
 

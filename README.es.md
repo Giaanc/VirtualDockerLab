@@ -1,10 +1,12 @@
-# vmdock
+# VirtualDockerLab
 
 Docker Engine en Windows dentro de una VM de VMware Workstation que se enciende sola cuando la necesitas. Sin Docker Desktop, sin WSL2 y sin Hyper-V.
 
 [English](README.md)
 
-![El panel de vmdock](docs/img/panel-menu.png)
+![El panel de VirtualDockerLab](docs/img/panel-menu.png)
+
+*Las capturas se hicieron con la traducción al español.*
 
 Dentro de Windows las piezas se llaman `docker-vm`: la VM, el alias SSH, el contexto de Docker y el panel.
 
@@ -28,7 +30,7 @@ Docker Desktop necesita el hipervisor de Windows (WSL2 o Hyper-V). Con el hiperv
 - SDK de .NET 10, para compilar el panel: `winget install Microsoft.DotNet.SDK.10`
 - Git, para clonar el repositorio: `winget install Git.Git`
 - Cliente OpenSSH y `curl`, que vienen con Windows 10 y 11.
-- El cliente de Docker (`docker.exe`). Si no lo tienes, el instalador lo pone por ti con `-InstalarCliente`.
+- El cliente de Docker (`docker.exe`). Si no lo tienes, el instalador lo pone por ti con `-InstallClient`.
 
 Para instalar no hace falta ser administrador. Solo lo piden dos pasos opcionales: usar `host.docker.internal` desde Windows y recrear el adaptador VMnet8 si lo habías quitado.
 
@@ -39,33 +41,33 @@ Para que tenga sentido, el hipervisor de Windows no debe estar cargado. Se compr
 ## Instalación
 
 ```powershell
-git clone https://github.com/Giaanc/vmdock.git
-cd vmdock
-powershell -ExecutionPolicy Bypass -File .\instalar.ps1
+git clone https://github.com/Giaanc/VirtualDockerLab.git
+cd VirtualDockerLab
+powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Si no tienes el cliente de Docker, añade `-InstalarCliente`: instala con winget `docker`, `buildx` y `compose` solo para tu usuario, sin Docker Desktop.
+Si no tienes el cliente de Docker, añade `-InstallClient`: instala con winget `docker`, `buildx` y `compose` solo para tu usuario, sin Docker Desktop.
 
 El instalador compila el panel en tu equipo (el repositorio no trae ejecutables), descarga la imagen de Ubuntu (entre 550 y 800 MB), crea la VM, espera a que se instale Docker dentro y conecta Windows con ella. Con la imagen ya descargada tardó unos 5 minutos en el equipo de pruebas. Al final ejecuta `docker version` como prueba: si responde con la versión del motor y aparece el panel «docker-vm» en la barra de tareas, quedó instalado.
 
-Qué cambia en tu equipo: crea la VM, una clave SSH propia (`~\.ssh\docker-vm_ed25519`), un bloque marcado al principio de `~\.ssh\config` (deja copia en `config.docker-vm.bak`), el contexto de Docker `docker-vm`, que pasa a ser el activo, una tarea programada de tu usuario y la carpeta `%LOCALAPPDATA%\docker-vm`. Todo se quita con `desinstalar.ps1`.
+Qué cambia en tu equipo: crea la VM, una clave SSH propia (`~\.ssh\docker-vm_ed25519`), un bloque marcado al principio de `~\.ssh\config` (deja copia en `config.docker-vm.bak`), el contexto de Docker `docker-vm`, que pasa a ser el activo, una tarea programada de tu usuario y la carpeta `%LOCALAPPDATA%\docker-vm`. Todo se quita con `uninstall.ps1`.
 
 | Parámetro | Por defecto | Qué hace |
 |---|---|---|
-| `-CarpetaVm` | `Virtual Machines`, en tu carpeta de usuario | Carpeta donde se crea la VM (queda en `<carpeta>\docker-vm\`). Que no sea una carpeta sincronizada con OneDrive |
+| `-VmFolder` | `Virtual Machines`, en tu carpeta de usuario | Carpeta donde se crea la VM (queda en `<carpeta>\docker-vm\`). Que no sea una carpeta sincronizada con OneDrive |
 | `-Cpus` | `4` | Procesadores de la VM |
-| `-MemoriaMb` | `8192` | Memoria de la VM |
-| `-DiscoGb` | `60` | Tamaño máximo del disco (crece según el uso) |
+| `-MemoryMb` | `8192` | Memoria de la VM |
+| `-DiskGb` | `60` | Tamaño máximo del disco (crece según el uso) |
 | `-Ip` | la `.10` de la red NAT | IP fija de la VM |
 | `-Ubuntu` | la LTS más reciente | Versión LTS de Ubuntu para la VM, por ejemplo `24.04` |
-| `-VmxExistente` | | Conecta Windows con una VM ya creada por este instalador, sin crear otra |
-| `-InstalarCliente` | | Instala con winget el cliente de Docker (CLI, buildx, compose), sin Docker Desktop |
-| `-AccesosDirectos` | | Crea «Docker VM - Encender / Apagar / Estado» en el escritorio |
-| `-NoActivarContexto` | | Crea el contexto `docker-vm` pero no lo deja activo. Omite también la prueba final. Se recuerda al reinstalar y al actualizar; `-ActivarContexto` lo deshace |
-| `-SinAvisoDeVersiones` | | El panel no mira en internet si hay una versión nueva de este proyecto |
-| `-SinPrueba` | | Omite la prueba final, que enciende la VM y deja el panel abierto |
+| `-ExistingVmx` | | Conecta Windows con una VM ya creada por este instalador, sin crear otra |
+| `-InstallClient` | | Instala con winget el cliente de Docker (CLI, buildx, compose), sin Docker Desktop |
+| `-Shortcuts` | | Crea «Docker VM - Start / Stop / Status» en el escritorio |
+| `-NoActivateContext` | | Crea el contexto `docker-vm` pero no lo deja activo. Omite también la prueba final. Se recuerda al reinstalar y al actualizar; `-ActivateContext` lo deshace |
+| `-NoUpdateCheck` | | El panel no mira en internet si hay una versión nueva de este proyecto |
+| `-SkipTest` | | Omite la prueba final, que enciende la VM y deja el panel abierto |
 
-Se puede volver a ejecutar, por ejemplo después de un `git pull` o de mover la carpeta del repositorio (que es la instalación): con el panel cerrado, `instalar.ps1` a secas reutiliza la VM que ya está instalada y solo rehace la parte de Windows. Si un intento anterior falló a medias y dejó la carpeta de la VM, bórrala antes de repetir. Los cambios en `cloud-init\` solo valen para las VMs que se creen después.
+Se puede volver a ejecutar, por ejemplo después de un `git pull` o de mover la carpeta del repositorio (que es la instalación): con el panel cerrado, `install.ps1` a secas reutiliza la VM que ya está instalada y solo rehace la parte de Windows. Si un intento anterior falló a medias y dejó la carpeta de la VM, bórrala antes de repetir. Los cambios en `cloud-init\` solo valen para las VMs que se creen después.
 
 ## Uso
 
@@ -85,7 +87,7 @@ Los puertos que publican los contenedores están en la IP de la VM, no en `local
 powershell -ExecutionPolicy Bypass -File .\scripts\hosts-docker.ps1
 ```
 
-Después, `docker run -p 8080:80 nginx` queda en `http://host.docker.internal:8080`. Sin ese paso se usa la IP de la VM, que muestra `scripts\docker-vm.ps1 estado`.
+Después, `docker run -p 8080:80 nginx` queda en `http://host.docker.internal:8080`. Sin ese paso se usa la IP de la VM, que muestra `scripts\docker-vm.ps1 status`.
 
 ### El panel
 
@@ -94,24 +96,32 @@ Se abre minimizado al encenderse la VM. El icono lleva un punto de estado: verde
 | Tecla | Acción |
 |---|---|
 | `↑` `↓` (`RePág` `AvPág`, `Inicio`, `Fin`) | Elegir contenedor |
-| `Enter` (o `L`, `→`) | Log en vivo. `↑` `↓` `RePág` `AvPág` desplazan, `Inicio` va al principio y `Fin` vuelve al vivo |
+| `Enter` (o `L`, `→`) | Log del contenedor: se abre con las últimas 500 líneas y sigue en vivo. `↑` `↓` `RePág` `AvPág` desplazan; al subir hasta la primera línea cargada, o con `Inicio`, se carga todo lo que el contenedor escribió antes, hasta 200 000 líneas (si el log es más largo lo dice, y `docker logs` da el resto). `Fin` vuelve al final en vivo |
 | `P` | Procesos (solo contenedores en marcha) |
 | `R` | Consumo de procesador, memoria, red y disco (solo contenedores en marcha) |
 | `D` | Detalles (sin variables de entorno) |
 | `A` | Actualizar la lista. Dentro de procesos, consumo y detalles actualizan `Enter` o `A` |
 | `Esc` (o `Q`, `Retroceso`, `←`) | Volver al menú |
-| `Ctrl+C` | En el menú: apagar la VM; si hay contenedores en marcha pregunta antes (`S` sí, `N` no). En las demás vistas: volver |
+| `Ctrl+C` | En el menú: apagar la VM; si hay contenedores en marcha pregunta antes (`S` o `Y` sí, `N` no). En las demás vistas: volver |
 | Cerrar la ventana | Apagar la VM sin preguntar |
 
-La ventana recuerda su posición, su tamaño y su monitor. Para usar iconos propios, deja tres archivos `docker-vm-encendida.ico`, `docker-vm-apagando.ico` y `docker-vm-apagada.ico` en `%LOCALAPPDATA%\docker-vm\iconos\`.
+Si el contenedor se elimina mientras miras su log, las líneas ya cargadas se quedan en pantalla.
+
+La ventana recuerda su posición, su tamaño y su monitor. Para usar iconos propios, deja tres archivos `docker-vm-running.ico`, `docker-vm-stopping.ico` y `docker-vm-stopped.ico` en `%LOCALAPPDATA%\docker-vm\icons\`.
 
 ![Log en vivo de un contenedor](docs/img/panel-log.png)
 
 ### A mano
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\docker-vm.ps1 estado    # o encender / apagar
+powershell -ExecutionPolicy Bypass -File .\scripts\docker-vm.ps1 status    # o start / stop
 ```
+
+## Idiomas
+
+El panel y los scripts están disponibles en inglés, español, portugués, francés y alemán. El idioma sigue al idioma de Windows y, si no hay traducción para él, se usa el inglés. Para forzar uno, define la variable de entorno `VDL_LANG` (por ejemplo `es`) o añade `"language": "es"` a `%LOCALAPPDATA%\docker-vm\config.json`.
+
+Para añadir un idioma, copia `lang\es.json` a `lang\<código>.json` y traduce los valores; las claves son los textos en inglés y no deben cambiarse. Si falta una entrada, se muestra el texto en inglés. El chino, el japonés y el coreano todavía no se ofrecen porque la fuente de la consola del panel no tiene glifos para ellos.
 
 ## Mantenimiento
 
@@ -120,26 +130,26 @@ powershell -ExecutionPolicy Bypass -File .\scripts\docker-vm.ps1 estado    # o e
 Como mucho una vez al día, el panel lee el archivo `VERSION` publicado en GitHub (una petición a `raw.githubusercontent.com`, sin enviar ningún dato) y lo compara con el instalado. Si hay una versión nueva lo indica arriba y aparece la tecla `U`, que abre la actualización. También se puede lanzar a mano:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\actualizar.ps1                 # enseña los cambios y pregunta
-powershell -ExecutionPolicy Bypass -File .\actualizar.ps1 -SoloComprobar  # solo dice si hay versión nueva
+powershell -ExecutionPolicy Bypass -File .\update.ps1             # enseña los cambios y pregunta
+powershell -ExecutionPolicy Bypass -File .\update.ps1 -CheckOnly  # solo dice si hay versión nueva
 ```
 
-Nunca se actualiza sin que lo aceptes. Al aceptar hace `git pull` (solo si no has modificado archivos del repositorio), recompila, reinstala y vuelve a abrir el panel, sin apagar la VM. Si la instalación falla a medias, basta con volver a ejecutar `actualizar.ps1` para terminarla. Para que el panel no mire: `instalar.ps1 -SinAvisoDeVersiones`, o `"buscarActualizaciones": false` en `%LOCALAPPDATA%\docker-vm\config.json`.
+Nunca se actualiza sin que lo aceptes. Al aceptar hace `git pull` (solo si no has modificado archivos del repositorio), recompila, reinstala y vuelve a abrir el panel, sin apagar la VM. Si la instalación falla a medias, basta con volver a ejecutar `update.ps1` para terminarla. Para que el panel no mire: `install.ps1 -NoUpdateCheck`, o `"checkForUpdates": false` en `%LOCALAPPDATA%\docker-vm\config.json`.
 
 ### Actualizaciones del sistema de la VM
 
-Tres minutos después de encenderse, y como mucho una vez cada 7 días, la VM ejecuta `apt-get update` y `upgrade`. Docker también se actualiza solo, pero nunca con la VM en uso, porque actualizarlo reinicia el motor y cortaría lo que estuvieras haciendo: esa pasada solo descarga su versión nueva, que se instala en el siguiente encendido de la VM, antes de que Docker arranque (ese encendido tarda unos segundos más). Si apagas la VM a mitad de una pasada, el apagado espera hasta 2 minutos a que termine. El intervalo está en `/etc/docker-vm-actualizar.conf` dentro de la VM (`DIAS=0` lo desactiva) y el registro en `/var/log/docker-vm-actualizar.log`. Para actualizarlo todo en el momento, sin esperar al siguiente encendido (reinicia el motor y sus contenedores): `ssh docker-vm sudo /usr/local/sbin/docker-vm-actualizar ahora`.
+Tres minutos después de encenderse, y como mucho una vez cada 7 días, la VM ejecuta `apt-get update` y `upgrade`. Docker también se actualiza solo, pero nunca con la VM en uso, porque actualizarlo reinicia el motor y cortaría lo que estuvieras haciendo: esa pasada solo descarga su versión nueva, que se instala en el siguiente encendido de la VM, antes de que Docker arranque (ese encendido tarda unos segundos más). Si apagas la VM a mitad de una pasada, el apagado espera hasta 2 minutos a que termine. El intervalo está en `/etc/docker-vm-update.conf` dentro de la VM (`DAYS=0` lo desactiva) y el registro en `/var/log/docker-vm-update.log`. Para actualizarlo todo en el momento, sin esperar al siguiente encendido (reinicia el motor y sus contenedores): `ssh docker-vm sudo /usr/local/sbin/docker-vm-update now`.
 
 ### Pasar a una versión LTS más nueva de Ubuntu
 
 El instalador elige la LTS más reciente al crear la VM. Una VM ya creada se queda en la suya, que tiene años de soporte, hasta que decidas subirla:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\migrar-ubuntu.ps1 -SoloComprobar   # dice si hay una LTS más nueva
-powershell -ExecutionPolicy Bypass -File .\migrar-ubuntu.ps1                  # migra, con vuelta atrás
+powershell -ExecutionPolicy Bypass -File .\upgrade-ubuntu.ps1 -CheckOnly   # dice si hay una LTS más nueva
+powershell -ExecutionPolicy Bypass -File .\upgrade-ubuntu.ps1              # migra, con vuelta atrás
 ```
 
-Antes de tocar nada toma una instantánea de VMware. Después actualiza Ubuntu, reinicia y comprueba que Docker funciona y que siguen todas las imágenes, contenedores y volúmenes. Si algo falla, o si interrumpes el script con `Ctrl+C`, vuelve a la instantánea y la VM queda como estaba. Mientras dura, los comandos `docker` no encienden la VM. Si sale bien, la instantánea se conserva hasta que la borres con `migrar-ubuntu.ps1 -BorrarInstantanea`. Tarda entre 15 y 45 minutos.
+Antes de tocar nada toma una instantánea de VMware. Después actualiza Ubuntu, reinicia y comprueba que Docker funciona y que siguen todas las imágenes, contenedores y volúmenes. Si algo falla, o si interrumpes el script con `Ctrl+C`, vuelve a la instantánea y la VM queda como estaba. Mientras dura, los comandos `docker` no encienden la VM. Si sale bien, la instantánea se conserva hasta que la borres con `upgrade-ubuntu.ps1 -DeleteSnapshot`. Tarda entre 15 y 45 minutos.
 
 ## Límites
 
@@ -157,30 +167,30 @@ Antes de tocar nada toma una instantánea de VMware. Después actualiza Ubuntu, 
 
 `docker` habla con la VM por SSH (contexto `docker-vm` → `ssh://docker-vm`). Antes de cada conexión, SSH ejecuta un script que enciende la VM si está apagada. El panel se lanza con una tarea programada para que no dependa del proceso que la encendió.
 
-Los detalles, y lo que hubo que medir para que el panel no robe el foco y el arranque no tarde un minuto, están en las [notas técnicas](docs/notas-tecnicas.md).
+Los detalles, y lo que hubo que medir para que el panel no robe el foco y el arranque no tarde un minuto, están en las [notas técnicas](docs/technical-notes.es.md).
 
 ## Seguridad
 
 - **Exposición.** La VM está en la red NAT de VMware (VMnet8). Al motor de Docker solo se llega por SSH, y SSH solo acepta la clave que crea el instalador (sin contraseñas). Los puertos que publican los contenedores se alcanzan desde Windows y desde otras VMs de VMnet8, no desde tu red local, salvo que añadas un reenvío de puertos en el editor de redes de VMware.
 - **La clave SSH no tiene contraseña** (`~\.ssh\docker-vm_ed25519`), para que `docker` funcione sin preguntar. Cualquier programa que corra con tu usuario puede usarla para ser administrador dentro de la VM (el usuario `dvm` está en el grupo `docker` y tiene `sudo` sin contraseña), que es lo que ya implica tener acceso a `docker`. No da acceso a los archivos de Windows.
 - **Qué se ejecuta en Windows.** El instalador añade un bloque marcado al principio de `~\.ssh\config` (la versión anterior queda en `config.docker-vm.bak`); su línea `Match … exec` ejecuta `scripts\docker-vm.ps1` antes de cada conexión, y una tarea programada abre el panel desde esta carpeta. Ten la carpeta donde solo tu usuario pueda escribir (dentro de tu perfil, no en `C:\docker-vm`).
-- **Descargas.** La imagen de Ubuntu se comprueba contra el `SHA256SUMS` del mismo servidor, por HTTPS y sin verificar su firma GPG; con `-Ova` no se comprueba. Docker sale del repositorio apt de Docker, y `-InstalarCliente` instala los paquetes de Docker de winget. La VM actualiza su sistema y Docker por su cuenta (ver [Mantenimiento](#actualizaciones-del-sistema-de-la-vm)).
-- `hosts-docker.ps1` es opcional y pide administrador; solo cambia las líneas de `host.docker.internal` y `gateway.docker.internal`. `desinstalar.ps1 -BorrarVm` borra la VM para siempre, con sus imágenes, contenedores y volúmenes.
+- **Descargas.** La imagen de Ubuntu se comprueba contra el `SHA256SUMS` del mismo servidor, por HTTPS y sin verificar su firma GPG; con `-Ova` no se comprueba. Docker sale del repositorio apt de Docker, y `-InstallClient` instala los paquetes de Docker de winget. La VM actualiza su sistema y Docker por su cuenta (ver [Mantenimiento](#actualizaciones-del-sistema-de-la-vm)).
+- `hosts-docker.ps1` es opcional y pide administrador; solo cambia las líneas de `host.docker.internal` y `gateway.docker.internal`. `uninstall.ps1 -DeleteVm` borra la VM para siempre, con sus imágenes, contenedores y volúmenes.
 
 ## Solución de problemas
 
-- **`docker` responde `unknown command` con `compose` o `buildx`.** Al cliente le falta saber dónde están esos complementos: ejecuta `scripts\instalar-cliente-docker.ps1`.
+- **`docker` responde `unknown command` con `compose` o `buildx`.** Al cliente le falta saber dónde están esos complementos: ejecuta `scripts\install-docker-client.ps1`.
 - **`docker` falla al momento con una línea que empieza por `docker-vm:`.** El script que enciende la VM no pudo hacerlo o decidió no hacerlo (falta VMware o el `.vmx`, Windows está cerrando la sesión, hay una migración de Ubuntu en marcha). La línea dice cuál es el caso.
-- **`docker` no conecta.** Prueba `ssh docker-vm true`. Si falla, mira `scripts\docker-vm.ps1 estado` y que exista `%LOCALAPPDATA%\docker-vm\config.json`; volver a ejecutar `instalar.ps1 -VmxExistente <ruta del .vmx>` lo rehace.
-- **El primer `docker` tarda más de un minuto.** Pasa en VMs creadas antes de que existiera el servicio de anuncio; está explicado en las [notas técnicas](docs/notas-tecnicas.md#la-espera-de-un-minuto-al-arrancar-arp).
-- **El panel no aparece.** Comprueba que existe la tarea programada «docker-vm - ventana indicadora» y mira `%LOCALAPPDATA%\docker-vm\panel.log`.
+- **`docker` no conecta.** Prueba `ssh docker-vm true`. Si falla, mira `scripts\docker-vm.ps1 status` y que exista `%LOCALAPPDATA%\docker-vm\config.json`; volver a ejecutar `install.ps1 -ExistingVmx <ruta del .vmx>` lo rehace.
+- **El primer `docker` tarda más de un minuto.** Pasa en VMs creadas antes de que existiera el servicio de anuncio; está explicado en las [notas técnicas](docs/technical-notes.es.md#la-espera-de-un-minuto-al-arrancar-arp).
+- **El panel no aparece.** Comprueba que existe la tarea programada «docker-vm - panel» y mira `%LOCALAPPDATA%\docker-vm\panel.log`.
 - **«No existe el adaptador VMware Network Adapter VMnet8».** En PowerShell como administrador: `& 'C:\Program Files\VMware\VMware Workstation\vnetlib.exe' -- add adapter vmnet8`.
 - **La instalación se detuvo esperando a la VM.** La VM queda encendida para poder revisarla; el mensaje de error trae el comando para ver el registro de cloud-init. Para empezar de nuevo, apágala, borra su carpeta y repite.
 
 ## Pruebas
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\pruebas\todas.ps1
+powershell -ExecutionPolicy Bypass -File .\tests\all.ps1
 ```
 
 Cubren lo que modifica archivos tuyos (`~\.ssh\config`, `~\.docker\config.json` y el archivo `hosts`) y trabajan solo con archivos temporales. Pasan en Windows PowerShell 5.1 y en PowerShell 7.
@@ -188,12 +198,12 @@ Cubren lo que modifica archivos tuyos (`~\.ssh\config`, `~\.docker\config.json` 
 ## Desinstalar
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\desinstalar.ps1
+powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 ```
 
-Pregunta si quieres borrar también la VM; por defecto la conserva, y para borrarla hay que escribir `BORRAR`. Para no tener que contestar: `-ConservarVm` o `-BorrarVm`. Con `-BorrarClave` borra la clave SSH aunque se conserve la VM (que entonces queda inaccesible; pide confirmación).
+Pregunta si quieres borrar también la VM; por defecto la conserva, y para borrarla hay que escribir `BORRAR`. Para no tener que contestar: `-KeepVm` o `-DeleteVm`. Con `-DeleteKey` borra la clave SSH aunque se conserve la VM (que entonces queda inaccesible; pide confirmación).
 
-Apaga la VM si está encendida y quita la tarea programada, el aspecto de la consola, el bloque de `~\.ssh\config`, el contexto de Docker (queda activo `default`), los accesos directos y los archivos propios de `%LOCALAPPDATA%\docker-vm`. Si se borra la VM, se borra también su clave SSH. No toca la carpeta del repositorio (incluida `descargas\`, con la imagen de Ubuntu) ni las líneas del archivo `hosts`, que hay que quitar a mano como administrador si usaste `hosts-docker.ps1`.
+Apaga la VM si está encendida y quita la tarea programada, el aspecto de la consola, el bloque de `~\.ssh\config`, el contexto de Docker (queda activo `default`), los accesos directos y los archivos propios de `%LOCALAPPDATA%\docker-vm`. Si se borra la VM, se borra también su clave SSH. No toca la carpeta del repositorio (incluida `downloads\`, con la imagen de Ubuntu) ni las líneas del archivo `hosts`, que hay que quitar a mano como administrador si usaste `hosts-docker.ps1`.
 
 ## Alternativas
 

@@ -1,9 +1,9 @@
 #cloud-config
-# Plantilla de la VM de Docker. crear-vm.ps1 sustituye los marcadores {{...}} y la entrega a la VM
-# por las propiedades guestinfo.* del archivo .vmx (origen de datos "VMware" de cloud-init).
-#   {{CLAVE_PUBLICA}}  clave publica SSH con la que Windows entra a la VM
-#   {{IP_PUERTA}}      puerta de enlace y DNS de la red NAT de VMware (termina en .2)
-#   {{IP_ANFITRION}}   direccion de Windows en esa red (termina en .1)
+# Template for the Docker VM. create-vm.ps1 replaces the {{...}} placeholders and hands it to the VM
+# through the guestinfo.* properties of the .vmx file (cloud-init's "VMware" data source).
+#   {{PUBLIC_KEY}}  SSH public key Windows uses to log in to the VM
+#   {{GATEWAY_IP}}  gateway and DNS of the VMware NAT network (ends in .2)
+#   {{HOST_IP}}     address of Windows on that network (ends in .1)
 hostname: docker-vm
 manage_etc_hosts: true
 groups:
@@ -16,7 +16,7 @@ users:
     sudo: "ALL=(ALL) NOPASSWD:ALL"
     lock_passwd: true
     ssh_authorized_keys:
-      - {{CLAVE_PUBLICA}}
+      - {{PUBLIC_KEY}}
 ssh_pwauth: false
 package_update: true
 packages:
@@ -25,8 +25,8 @@ packages:
   - dnsmasq
   - netcat-openbsd
 write_files:
-  # Redes internas de Docker lejos de 172.16.0.0/12, que es donde suelen estar las redes de empresa y las VPN.
-  # Un solo DNS (dnsmasq): con dos, las imagenes Alpine (musl) consultan ambos y host.docker.internal falla a ratos.
+  # Docker's internal networks kept away from 172.16.0.0/12, which is where company networks and VPNs usually are.
+  # A single DNS server (dnsmasq): with two, Alpine (musl) images query both and host.docker.internal fails now and then.
   - path: /etc/docker/daemon.json
     permissions: "0644"
     content: |
@@ -40,18 +40,18 @@ write_files:
   - path: /etc/dnsmasq.d/docker-host.conf
     permissions: "0644"
     content: |
-      # Da a los contenedores el nombre host.docker.internal (como Docker Desktop).
-      # Solo escucha en la red interna de Docker; el resto del DNS de la VM no cambia.
+      # Gives containers the name host.docker.internal (like Docker Desktop).
+      # Listens only on Docker's internal network; the rest of the VM's DNS does not change.
       interface=docker0
       except-interface=lo
       bind-dynamic
       no-resolv
-      server={{IP_PUERTA}}
+      server={{GATEWAY_IP}}
       address=/host.docker.internal/10.209.0.1
       address=/gateway.docker.internal/10.209.0.1
       cache-size=1000
-  # dnsmasq escucha en la red interna de Docker (docker0), que aparece despues que el: que espere a la red y,
-  # si arranca antes de tiempo y falla, que se reintente.
+  # dnsmasq listens on Docker's internal network (docker0), which comes up later than dnsmasq: make it wait for
+  # the network and, if it starts too early and fails, retry it.
   - path: /etc/systemd/system/dnsmasq.service.d/override.conf
     permissions: "0644"
     content: |
@@ -60,170 +60,170 @@ write_files:
       [Service]
       Restart=always
       RestartSec=2
-  # Si Windows no logra resolver la direccion de la VM (ARP) mientras esta arranca, no lo reintenta hasta
-  # ~60 s despues, aunque la VM ya responda: el primer "docker" tardaba mas de un minuto en vez de ~15 s.
-  # Al preguntar la VM por la direccion de Windows, Windows aprende la de la VM al instante.
-  - path: /etc/systemd/system/docker-vm-anunciar.service
+  # If Windows fails to resolve the VM's address (ARP) while the VM is booting, it does not try again until
+  # ~60 s later, even if the VM is already answering: the first "docker" took more than a minute instead of ~15 s.
+  # When the VM asks for the address of Windows, Windows learns the VM's address at once.
+  - path: /etc/systemd/system/docker-vm-announce.service
     permissions: "0644"
     content: |
       [Unit]
-      Description=Anunciar la VM a Windows (ARP) en cuanto tiene red
+      Description=Announce the VM to Windows (ARP) as soon as it has a network
       After=network-online.target
       Wants=network-online.target
 
       [Service]
       Type=oneshot
-      ExecStart=/bin/sh -c "for i in 1 2 3 4 5; do ip neigh flush to {{IP_ANFITRION}} 2>/dev/null; ping -c 1 -W 1 {{IP_ANFITRION}} >/dev/null 2>&1; sleep 1; done; true"
+      ExecStart=/bin/sh -c "for i in 1 2 3 4 5; do ip neigh flush to {{HOST_IP}} 2>/dev/null; ping -c 1 -W 1 {{HOST_IP}} >/dev/null 2>&1; sleep 1; done; true"
 
       [Install]
       WantedBy=multi-user.target
-  # Actualizacion de la VM. Un rato despues de encenderla, como mucho una vez cada DIAS dias, se actualiza el
-  # sistema (apt). Docker no se toca con la VM en uso, porque actualizarlo reinicia el motor y cortaria lo que
-  # se estuviera haciendo: esa pasada solo descarga su version nueva, que se instala en el siguiente arranque,
-  # antes de que Docker arranque (docker-vm-actualizar-docker.service).
-  - path: /etc/docker-vm-actualizar.conf
+  # VM updates. A while after the VM powers on, at most once every DAYS days, the system is updated (apt).
+  # Docker is not touched while the VM is in use, because updating it restarts the engine and would cut off
+  # whatever was going on: that run only downloads its new version, which is installed on the next boot,
+  # before Docker starts (docker-vm-update-docker.service).
+  - path: /etc/docker-vm-update.conf
     permissions: "0644"
     content: |
-      # Cada cuantos dias se actualiza el sistema de la VM (apt update && upgrade). 0 = nunca.
-      DIAS=7
-  - path: /usr/local/sbin/docker-vm-actualizar
+      # How often, in days, the VM's system is updated (apt update && upgrade). 0 = never.
+      DAYS=7
+  - path: /usr/local/sbin/docker-vm-update
     permissions: "0755"
     content: |
       #!/bin/sh
-      # Actualiza la VM (apt). Registro: /var/log/docker-vm-actualizar.log
-      #   sin argumentos      pasada periodica: si han pasado DIAS dias, actualiza el sistema y descarga la version
-      #                       nueva de Docker, que se instala en el siguiente arranque de la VM
-      #   ahora               siempre, y actualiza tambien Docker en el momento (reinicia el motor y sus contenedores)
-      #   docker-al-arrancar  lo llama systemd al arrancar: instala la version de Docker que ya estaba descargada
-      #   limpiar             deshace lo que una ejecucion cortada pudo dejar puesto
-      DIAS=7
-      [ -f /etc/docker-vm-actualizar.conf ] && . /etc/docker-vm-actualizar.conf
+      # Updates the VM (apt). Log: /var/log/docker-vm-update.log
+      #   no arguments    periodic run: if DAYS days have passed, updates the system and downloads the new
+      #                   Docker version, which is installed on the next VM boot
+      #   now             always, and also updates Docker on the spot (restarts the engine and its containers)
+      #   docker-at-boot  called by systemd at boot: installs the Docker version that was already downloaded
+      #   cleanup         undoes what an interrupted run may have left in place
+      DAYS=7
+      [ -f /etc/docker-vm-update.conf ] && . /etc/docker-vm-update.conf
       D=/var/lib/docker-vm
-      SELLO=$D/ultima-actualizacion
-      RETENIDO=$D/docker-retenido
-      PENDIENTE=$D/docker-pendiente
-      REGISTRO=/var/log/docker-vm-actualizar.log
-      POLITICA=/usr/sbin/policy-rc.d
+      STAMP=$D/last-update
+      HELD=$D/docker-held
+      PENDING=$D/docker-pending
+      LOG=/var/log/docker-vm-update.log
+      POLICY=/usr/sbin/policy-rc.d
       DOCKER="docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
       export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
-      OPC="-o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+      OPTS="-o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
       mkdir -p $D
 
-      # Deshace lo que una ejecucion cortada pudo dejar puesto: Docker retenido y el arranque de servicios bloqueado.
-      limpiar() {
-        if [ -f "$RETENIDO" ]; then apt-mark unhold $DOCKER >/dev/null 2>&1; rm -f "$RETENIDO"; fi
-        if grep -qs "docker-vm-actualizar" "$POLITICA"; then rm -f "$POLITICA"; fi
+      # Undoes what an interrupted run may have left in place: Docker held and service startup blocked.
+      cleanup() {
+        if [ -f "$HELD" ]; then apt-mark unhold $DOCKER >/dev/null 2>&1; rm -f "$HELD"; fi
+        if grep -qs "docker-vm-update" "$POLICY"; then rm -f "$POLICY"; fi
       }
 
-      if [ "$1" = "limpiar" ]; then limpiar; exit 0; fi
+      if [ "$1" = "cleanup" ]; then cleanup; exit 0; fi
 
-      if [ "$1" = "docker-al-arrancar" ]; then
-        [ -f "$PENDIENTE" ] || exit 0
-        # Un solo intento por descarga: si falla, la siguiente pasada periodica lo prepara de nuevo.
-        rm -f "$PENDIENTE"
+      if [ "$1" = "docker-at-boot" ]; then
+        [ -f "$PENDING" ] || exit 0
+        # A single attempt per download: if it fails, the next periodic run prepares it again.
+        rm -f "$PENDING"
         {
-          echo "=== $(date -Is) inicio (docker al arrancar)"
-          limpiar
-          # El servicio que anuncia la VM a Windows (ARP) espera a que esto termine: se anuncia ya desde aqui.
-          # ping devuelve 2 mientras no hay red; con 0 o 1 el paquete ya salio.
+          echo "=== $(date -Is) start (docker at boot)"
+          cleanup
+          # The service that announces the VM to Windows (ARP) waits for this to finish, so the VM announces itself from here.
+          # ping returns 2 while there is no network; with 0 or 1 the packet has already gone out.
           for i in 1 2 3 4 5 6 7 8 9 10; do
-            ping -c 1 -W 1 {{IP_ANFITRION}} >/dev/null 2>&1; [ $? -ne 2 ] && break; sleep 0.5
+            ping -c 1 -W 1 {{HOST_IP}} >/dev/null 2>&1; [ $? -ne 2 ] && break; sleep 0.5
           done
-          # Durante la instalacion no se arranca ningun servicio: Docker arranca despues, en su orden normal.
-          if [ ! -e "$POLITICA" ]; then printf '#!/bin/sh\n# docker-vm-actualizar\nexit 101\n' > "$POLITICA"; chmod 755 "$POLITICA"; fi
-          # Tan pronto en el arranque el bus del sistema (D-Bus) aun no atiende, porque espera a que esto termine:
-          # lo que apt hace a traves de el (avisar a PackageKit, impedir el apagado o la suspension) se quedaria
-          # esperando sin fin. Se le quitan esas llamadas y, por si una version futura anade otra, se apunta el bus
-          # a una direccion que no existe: asi cualquier llamada falla al momento en vez de esperar.
-          export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/docker-vm-sin-bus
+          # No service is started during the installation: Docker starts afterwards, in its normal order.
+          if [ ! -e "$POLICY" ]; then printf '#!/bin/sh\n# docker-vm-update\nexit 101\n' > "$POLICY"; chmod 755 "$POLICY"; fi
+          # This early in the boot the system bus (D-Bus) is not answering yet, because it waits for this to finish:
+          # whatever apt does through it (notify PackageKit, inhibit shutdown or sleep) would wait forever.
+          # Those calls are removed and, in case a future version adds another one, the bus is pointed at an
+          # address that does not exist: that way any call fails at once instead of waiting.
+          export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/docker-vm-no-bus
           printf '#clear DPkg::Post-Invoke;\n#clear DPkg::Pre-Invoke;\n#clear DPkg::Pre-Install-Pkgs;\nDPkg::Inhibit-Shutdown "false";\nDPkg::Inhibit-Sleep "false";\n' > /run/docker-vm-apt.conf
           dpkg --configure -a
-          apt-get -c /run/docker-vm-apt.conf $OPC -o DPkg::Lock::Timeout=20 -y --no-download --only-upgrade install $DOCKER; RC=$?
+          apt-get -c /run/docker-vm-apt.conf $OPTS -o DPkg::Lock::Timeout=20 -y --no-download --only-upgrade install $DOCKER; RC=$?
           rm -f /run/docker-vm-apt.conf
-          limpiar
-          echo "=== $(date -Is) fin (codigo $RC)"
-        } >> "$REGISTRO" 2>&1
+          cleanup
+          echo "=== $(date -Is) end (exit code $RC)"
+        } >> "$LOG" 2>&1
         exit 0
       fi
 
-      if [ "$1" != "ahora" ]; then
-        [ "$DIAS" -gt 0 ] 2>/dev/null || exit 0
-        if [ -f "$SELLO" ] && [ -n "$(find "$SELLO" -mtime -"$DIAS" 2>/dev/null)" ]; then exit 0; fi
+      if [ "$1" != "now" ]; then
+        [ "$DAYS" -gt 0 ] 2>/dev/null || exit 0
+        if [ -f "$STAMP" ] && [ -n "$(find "$STAMP" -mtime -"$DAYS" 2>/dev/null)" ]; then exit 0; fi
       fi
       {
-        echo "=== $(date -Is) inicio ($1)"
-        limpiar
+        echo "=== $(date -Is) start ($1)"
+        cleanup
         dpkg --configure -a
-        apt-get $OPC update || { echo "=== $(date -Is) sin red o sin repositorios: se reintentara"; exit 1; }
-        if [ "$1" != "ahora" ]; then touch "$RETENIDO"; apt-mark hold $DOCKER >/dev/null 2>&1; fi
-        apt-get $OPC -y --with-new-pkgs upgrade; RC=$?
-        limpiar
-        if [ "$1" = "ahora" ]; then
-          rm -f "$PENDIENTE"
+        apt-get $OPTS update || { echo "=== $(date -Is) no network or no repositories: will try again"; exit 1; }
+        if [ "$1" != "now" ]; then touch "$HELD"; apt-mark hold $DOCKER >/dev/null 2>&1; fi
+        apt-get $OPTS -y --with-new-pkgs upgrade; RC=$?
+        cleanup
+        if [ "$1" = "now" ]; then
+          rm -f "$PENDING"
         elif apt-get -s --only-upgrade install $DOCKER 2>/dev/null | grep -q "^Inst "; then
-          # Hay version nueva de Docker: se descarga ahora y se instala en el siguiente arranque.
-          if apt-get $OPC -y --download-only --only-upgrade install $DOCKER; then
-            touch "$PENDIENTE"; echo "Docker: version nueva descargada; se instalara en el siguiente arranque de la VM."
+          # There is a new Docker version: download it now; it is installed on the next boot.
+          if apt-get $OPTS -y --download-only --only-upgrade install $DOCKER; then
+            touch "$PENDING"; echo "Docker: new version downloaded; it will be installed the next time the VM boots."
           fi
         fi
-        apt-get $OPC -y --purge autoremove
-        if [ $RC -eq 0 ]; then touch "$SELLO"; fi
-        echo "=== $(date -Is) fin (codigo $RC)"
-      } >> "$REGISTRO" 2>&1
-  - path: /etc/systemd/system/docker-vm-actualizar.service
+        apt-get $OPTS -y --purge autoremove
+        if [ $RC -eq 0 ]; then touch "$STAMP"; fi
+        echo "=== $(date -Is) end (exit code $RC)"
+      } >> "$LOG" 2>&1
+  - path: /etc/systemd/system/docker-vm-update.service
     permissions: "0644"
     content: |
       [Unit]
-      Description=Actualizar el sistema de la VM (apt), como mucho una vez cada pocos dias
+      Description=Update the VM's system (apt), at most once every few days
       After=network-online.target
       Wants=network-online.target
 
       [Service]
       Type=simple
-      ExecStart=/usr/local/sbin/docker-vm-actualizar
-      # Si la VM se apaga a mitad de una actualizacion, se le dan hasta 2 minutos para terminar.
+      ExecStart=/usr/local/sbin/docker-vm-update
+      # If the VM is shut down in the middle of an update, it gets up to 2 minutes to finish.
       ExecStop=/bin/sh -c 'while kill -0 ${MAINPID} 2>/dev/null; do sleep 1; done'
       TimeoutStopSec=120
       Nice=10
       IOSchedulingClass=idle
-  - path: /etc/systemd/system/docker-vm-actualizar.timer
+  - path: /etc/systemd/system/docker-vm-update.timer
     permissions: "0644"
     content: |
       [Unit]
-      Description=Lanza la actualizacion del sistema unos minutos despues de encender la VM
+      Description=Start the system update a few minutes after the VM powers on
 
       [Timer]
       OnBootSec=3min
 
       [Install]
       WantedBy=timers.target
-  # Instala la version nueva de Docker que dejo descargada la pasada periodica. Va antes de sockets.target
-  # (ssh y Docker se activan por socket): asi nadie puede estar usando Docker todavia, y Windows, que espera al
-  # puerto 22, simplemente espera unos segundos mas en ese arranque.
-  - path: /etc/systemd/system/docker-vm-actualizar-docker.service
+  # Installs the new Docker version that the periodic run left downloaded. It runs before sockets.target
+  # (ssh and Docker are socket-activated): that way nobody can be using Docker yet, and Windows, which waits for
+  # port 22, simply waits a few seconds longer on that boot.
+  - path: /etc/systemd/system/docker-vm-update-docker.service
     permissions: "0644"
     content: |
       [Unit]
-      Description=Instalar la version nueva de Docker, ya descargada, antes de que Docker arranque
+      Description=Install the new Docker version, already downloaded, before Docker starts
       DefaultDependencies=no
       After=sysinit.target
       Before=sockets.target docker.socket docker.service containerd.service ssh.socket ssh.service shutdown.target
       Conflicts=shutdown.target
-      ConditionPathExists=/var/lib/docker-vm/docker-pendiente
+      ConditionPathExists=/var/lib/docker-vm/docker-pending
 
       [Service]
       Type=oneshot
-      ExecStart=/usr/local/sbin/docker-vm-actualizar docker-al-arrancar
-      # Pase lo que pase, tambien si se agota el tiempo, no queda bloqueado el arranque de servicios.
-      ExecStopPost=/usr/local/sbin/docker-vm-actualizar limpiar
-      # Si algo se atasca, el arranque sigue sin esperar mas (Windows espera 90 s al puerto 22).
+      ExecStart=/usr/local/sbin/docker-vm-update docker-at-boot
+      # Whatever happens, a timeout included, service startup is not left blocked.
+      ExecStopPost=/usr/local/sbin/docker-vm-update cleanup
+      # If something gets stuck, the boot goes on without waiting any longer (Windows waits 90 s for port 22).
       TimeoutStartSec=75
 
       [Install]
       WantedBy=multi-user.target
 runcmd:
   - systemctl daemon-reload
-  - systemctl enable --now docker-vm-anunciar.service
+  - systemctl enable --now docker-vm-announce.service
   - install -m 0755 -d /etc/apt/keyrings
   - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
   - chmod a+r /etc/apt/keyrings/docker.asc
@@ -232,7 +232,7 @@ runcmd:
   - DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
   - systemctl enable --now docker
   - systemctl restart dnsmasq
-  # Al final y sin arrancarlo: asi no compite con esta instalacion por los bloqueos de apt.
-  - systemctl enable docker-vm-actualizar.timer docker-vm-actualizar-docker.service
-  # crear-vm.ps1 espera este archivo para dar la VM por lista.
-  - touch /var/lib/cloud/instance/docker-vm-listo
+  # At the very end and without starting it: that way it does not compete with this installation for apt's locks.
+  - systemctl enable docker-vm-update.timer docker-vm-update-docker.service
+  # create-vm.ps1 waits for this file to consider the VM ready.
+  - touch /var/lib/cloud/instance/docker-vm-ready

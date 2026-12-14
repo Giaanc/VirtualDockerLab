@@ -1,4 +1,4 @@
-# Los mismos saltos de linea (LF) en cualquier equipo, que es como se ha probado todo.
+# The same line endings (LF) on every machine, which is how everything was tested.
 * text=auto eol=lf
 *.png binary
 *.ico binary

@@ -9,11 +9,11 @@
     <RootNamespace>PanelDockerVm</RootNamespace>
     <InvariantGlobalization>false</InvariantGlobalization>
     <TieredPGO>true</TieredPGO>
-    <ApplicationIcon>iconos\docker-vm-encendida.ico</ApplicationIcon>
+    <ApplicationIcon>icons\docker-vm-running.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Include="iconos\*.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="icons\*.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

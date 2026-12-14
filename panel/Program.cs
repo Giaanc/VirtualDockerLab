@@ -1,8 +1,8 @@
-// vmdock: panel de la VM de Docker (docker-vm).
-// Se abre minimizado en la consola clásica (conhost) cada vez que la VM se enciende (lo lanza docker-vm.ps1 con la tarea
-// programada "docker-vm - ventana indicadora"). Muestra los contenedores, su actividad, su log, procesos, consumo
-// y detalles. Ctrl+C en el menú apaga la VM (pregunta si hay contenedores en marcha); cerrar la ventana la apaga
-// sin preguntar; si la VM se apaga por otro camino, el panel lo indica y se cierra.
+// VirtualDockerLab: panel for the Docker VM (docker-vm).
+// It opens minimized in the classic console (conhost) every time the VM starts (docker-vm.ps1 launches it through the
+// scheduled task "docker-vm - panel"). It shows the containers, their activity, their log, processes, resource usage
+// and details. Ctrl+C in the menu shuts the VM down (it asks first if containers are running); closing the window
+// shuts it down without asking; if the VM is shut down some other way, the panel says so and closes.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -23,158 +23,216 @@ using Spectre.Console.Rendering;
 namespace PanelDockerVm;
 
 /// <summary>
-/// Configuración. Lo propio de cada equipo (dónde está vmrun.exe y cuál es la VM) se lee de
-/// %LOCALAPPDATA%\docker-vm\config.json, que escribe instalar.ps1. En esa carpeta quedan también el
-/// registro del panel y la posición de la ventana.
+/// Configuration. What is specific to each machine (where vmrun.exe is and which VM it is) is read from
+/// %LOCALAPPDATA%\docker-vm\config.json, written by install.ps1. That folder also holds the panel's log and the
+/// window position.
 /// </summary>
-static class Cfg
+static class Config
 {
-    public static readonly string Carpeta = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "docker-vm");
-    public static readonly string Archivo = Path.Combine(Carpeta, "config.json");
+    public static readonly string DataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "docker-vm");
+    public static readonly string ConfigFile = Path.Combine(DataFolder, "config.json");
     public static readonly string Vmrun = @"C:\Program Files\VMware\VMware Workstation\vmrun.exe";
     public static readonly string Vmx = "";
-    public const string Host = "ssh://docker-vm-panel";   // alias SSH sin encendido automático (la VM ya está encendida)
-    public static readonly string Log = Path.Combine(Carpeta, "panel.log");
-    public const string Mutex = @"Local\docker-vm-monitor";
-    public static readonly string Posicion = Path.Combine(Carpeta, "panel-ventana.txt");   // dónde estaba la ventana la última vez
+    public const string Host = "ssh://docker-vm-panel";   // SSH alias without automatic start (the VM is already running)
+    public static readonly string LogFile = Path.Combine(DataFolder, "panel.log");
+    public const string MutexName = @"Local\docker-vm-monitor";
+    public static readonly string WindowFile = Path.Combine(DataFolder, "window.txt");   // where the window was last time
 
-    /// <summary>Carpeta donde está instalado el proyecto (el repositorio).</summary>
-    public static readonly string Instalacion = "";
-    /// <summary>Repositorio de GitHub (dueño/nombre) donde se mira si hay una versión nueva.</summary>
-    public static readonly string Repositorio = "Giaanc/vmdock";
-    public static readonly bool BuscarActualizaciones = true;
-    /// <summary>Versión instalada según config.json (null en instalaciones anteriores a que se guardara).</summary>
+    /// <summary>Folder where the project (the repository) is installed.</summary>
+    public static readonly string InstallDir = "";
+    /// <summary>GitHub repository (owner/name) where the panel looks for a new version.</summary>
+    public static readonly string Repository = "Giaanc/VirtualDockerLab";
+    public static readonly bool CheckForUpdates = true;
+    /// <summary>Installed version according to config.json (null in installs made before it was saved there).</summary>
     public static readonly string? Version;
-    /// <summary>Dirección alternativa del archivo VERSION (para pruebas o copias propias del repositorio).</summary>
-    public static readonly string? UrlVersion;
+    /// <summary>Alternative address of the VERSION file (for testing or for your own copies of the repository).</summary>
+    public static readonly string? VersionUrl;
+    /// <summary>Two-letter code of the language forced in config.json; null to follow Windows.</summary>
+    public static readonly string? Language;
 
-    /// <summary>Por qué no se pudo usar la configuración; null si está bien.</summary>
+    /// <summary>Why the configuration could not be used; null if it is fine.</summary>
     public static readonly string? Error;
 
-    static Cfg()
+    static Config()
     {
         try
         {
-            Directory.CreateDirectory(Carpeta);
-            using var doc = JsonDocument.Parse(File.ReadAllText(Archivo));
-            var raiz = doc.RootElement;
-            // Un valor de otro tipo en una clave opcional no debe impedir que el panel arranque: se ignora.
-            string? Texto(string clave) => raiz.TryGetProperty(clave, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } s ? s : null;
-            Vmrun = Texto("vmrun") ?? Vmrun;
-            Vmx = Texto("vmx") ?? Vmx;
-            Instalacion = Texto("instalacion") ?? Instalacion;
-            Repositorio = Texto("repositorio") ?? Repositorio;
-            UrlVersion = Texto("urlVersion");
-            Version = Texto("version");
-            if (raiz.TryGetProperty("buscarActualizaciones", out var b) && (b.ValueKind == JsonValueKind.False || string.Equals(Texto("buscarActualizaciones"), "false", StringComparison.OrdinalIgnoreCase)))
-                BuscarActualizaciones = false;
-            if (Vmx.Length == 0) Error = $"En {Archivo} falta \"vmx\" (la ruta del archivo .vmx de la VM).";
-            else if (!File.Exists(Vmrun)) Error = $"No se encuentra vmrun.exe en {Vmrun}. Revisa \"vmrun\" en {Archivo}.";
+            Directory.CreateDirectory(DataFolder);
+            using var doc = JsonDocument.Parse(File.ReadAllText(ConfigFile));
+            var root = doc.RootElement;
+            // A value of another type in an optional key must not stop the panel from starting: it is ignored.
+            string? ReadString(string key) => root.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } s ? s : null;
+            // Installs made with 1.0.0 have the Spanish key names: the old key is read when the new one is absent.
+            string KeyOrOld(string key, string oldKey) => root.TryGetProperty(key, out _) ? key : oldKey;
+            Vmrun = ReadString("vmrun") ?? Vmrun;
+            Vmx = ReadString("vmx") ?? Vmx;
+            InstallDir = ReadString(KeyOrOld("installDir", "instalacion")) ?? InstallDir;
+            Repository = ReadString(KeyOrOld("repository", "repositorio")) ?? Repository;
+            VersionUrl = ReadString(KeyOrOld("versionUrl", "urlVersion"));
+            Version = ReadString("version");
+            Language = ReadString("language");
+            string updatesKey = KeyOrOld("checkForUpdates", "buscarActualizaciones");
+            if (root.TryGetProperty(updatesKey, out var b) && (b.ValueKind == JsonValueKind.False || string.Equals(ReadString(updatesKey), "false", StringComparison.OrdinalIgnoreCase)))
+                CheckForUpdates = false;
+            if (Vmx.Length == 0) Error = I18n.T("{0} is missing from {1} (the path of the VM's .vmx file).", "\"vmx\"", ConfigFile);
+            else if (!File.Exists(Vmrun)) Error = I18n.T("vmrun.exe was not found at {0}. Check {1} in {2}.", Vmrun, "\"vmrun\"", ConfigFile);
         }
-        catch (FileNotFoundException) { Error = $"Falta {Archivo}. Ejecuta instalar.ps1."; }
-        catch (Exception e) { Error = $"No se pudo leer {Archivo}: {e.Message}"; }
+        catch (FileNotFoundException) { Error = I18n.T("{0} is missing. Run install.ps1.", ConfigFile); }
+        catch (Exception e) { Error = I18n.T("Could not read {0}: {1}", ConfigFile, e.Message); }
     }
 }
 
 /// <summary>
-/// Aviso de versión nueva. Como mucho una vez al día se lee el archivo VERSION publicado en el repositorio y se
-/// compara con el de la carpeta instalada. Solo avisa: actualizar lo decide el usuario (tecla U, o actualizar.ps1).
-/// Se desactiva con "buscarActualizaciones": false en config.json.
+/// Translation of the texts the user reads. English is the source language and lives in the code; another language is
+/// a flat JSON table { "English text": "translated text" } in lang\&lt;code&gt;.json inside the installation folder.
+/// The language comes from VDL_LANG, else from "language" in config.json, else from Windows. A missing or broken
+/// table, or a missing entry, simply shows the English text.
 /// </summary>
-static class Actualizacion
+static class I18n
 {
-    static string Cache => Path.Combine(Cfg.Carpeta, "actualizacion.json");
+    // Loaded on first use, which can happen inside Config's static constructor (to word its error): by then the
+    // Config fields read here already have their values.
+    static readonly Lazy<Dictionary<string, string>?> _table = new(Load);
 
-    // Siempre con tres componentes: para System.Version, 1.1.0 es mayor que 1.1.
-    static Version? Leer(string? texto) =>
-        texto != null && Regex.IsMatch(texto.Trim(), @"^\d+(\.\d+){1,3}$") && Version.TryParse(texto.Trim(), out var v)
-            ? new Version(v.Major, v.Minor, Math.Max(0, v.Build)) : null;
-
-    public static Version? Instalada()
+    static Dictionary<string, string>? Load()
     {
-        // Lo instalado lo dice config.json; el archivo VERSION del código solo vale si aquel no lo trae.
-        if (Leer(Cfg.Version) is { } v) return v;
-        try { return Cfg.Instalacion.Length == 0 ? null : Leer(File.ReadLines(Path.Combine(Cfg.Instalacion, "VERSION")).FirstOrDefault()); }
+        try
+        {
+            string? code = Environment.GetEnvironmentVariable("VDL_LANG");
+            if (string.IsNullOrWhiteSpace(code)) code = Config.Language;
+            if (string.IsNullOrWhiteSpace(code)) code = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
+            code = code.Trim().ToLowerInvariant();
+            // Only a plain language code: it becomes part of a file path.
+            if (!Regex.IsMatch(code, "^[a-z]{2,3}$") || Config.InstallDir.Length == 0) return null;
+            string file = Path.Combine(Config.InstallDir, "lang", code + ".json");
+            if (!File.Exists(file)) return null;
+            using var doc = JsonDocument.Parse(File.ReadAllText(file));
+            var table = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var entry in doc.RootElement.EnumerateObject())
+                if (entry.Value.ValueKind == JsonValueKind.String) table[entry.Name] = entry.Value.GetString()!;
+            return table;
+        }
         catch { return null; }
     }
 
     /// <summary>
-    /// Devuelve la versión publicada si es más nueva que la instalada, "" si no lo es, y null si no se pudo saber
-    /// (sin red, por ejemplo): en ese caso se conserva lo que ya se supiera.
+    /// The text in the user's language (the English text itself when there is no translation), with {0}, {1}...
+    /// replaced by the arguments when there are any. Never throws: a translation with a broken placeholder is shown
+    /// without formatting.
     /// </summary>
-    public static string? Comprobar()
+    public static string T(string text, params object?[] args)
     {
-        if (!Cfg.BuscarActualizaciones) return "";
-        var local = Instalada();
+        string s = text;
+        try { if (_table.Value is { } table && table.TryGetValue(text, out var translated)) s = translated; } catch { }
+        if (args == null || args.Length == 0) return s;
+        try { return string.Format(CultureInfo.CurrentCulture, s, args); }
+        catch { return s; }
+    }
+}
+
+/// <summary>
+/// New version notice. At most once a day the VERSION file published in the repository is read and compared with the
+/// one in the installed folder. It only notifies: updating is the user's decision (U key, or update.ps1).
+/// It is turned off with "checkForUpdates": false in config.json.
+/// </summary>
+static class UpdateCheck
+{
+    static string CacheFile => Path.Combine(Config.DataFolder, "update-check.json");
+
+    // Always with three components: for System.Version, 1.1.0 is greater than 1.1.
+    static Version? Parse(string? text) =>
+        text != null && Regex.IsMatch(text.Trim(), @"^\d+(\.\d+){1,3}$") && Version.TryParse(text.Trim(), out var v)
+            ? new Version(v.Major, v.Minor, Math.Max(0, v.Build)) : null;
+
+    public static Version? Installed()
+    {
+        // config.json says what is installed; the VERSION file of the code only counts if config.json does not have it.
+        if (Parse(Config.Version) is { } v) return v;
+        try { return Config.InstallDir.Length == 0 ? null : Parse(File.ReadLines(Path.Combine(Config.InstallDir, "VERSION")).FirstOrDefault()); }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// Returns the published version if it is newer than the installed one, "" if it is not, and null if it could not be
+    /// found out (no network, for example): in that case whatever was already known is kept.
+    /// </summary>
+    public static string? Check()
+    {
+        if (!Config.CheckForUpdates) return "";
+        var local = Installed();
         if (local == null) return null;
-        Version? remota = null;
+        Version? remote = null;
         try
         {
-            // Lo consultado en las últimas 24 h vale; así no se hace una petición cada vez que se abre el panel.
-            using var doc = JsonDocument.Parse(File.ReadAllText(Cache));
-            var raiz = doc.RootElement;
-            if (DateTime.TryParse(raiz.GetProperty("comprobado").GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var cuando)
-                && DateTime.UtcNow - cuando.ToUniversalTime() is var edad && edad >= TimeSpan.Zero && edad.TotalHours < 24)
-                remota = Leer(raiz.GetProperty("publicada").GetString());
+            // What was checked in the last 24 h still holds; this way there is no request every time the panel opens.
+            using var doc = JsonDocument.Parse(File.ReadAllText(CacheFile));
+            var root = doc.RootElement;
+            if (DateTime.TryParse(root.GetProperty("checked").GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var when)
+                && DateTime.UtcNow - when.ToUniversalTime() is var age && age >= TimeSpan.Zero && age.TotalHours < 24)
+                remote = Parse(root.GetProperty("published").GetString());
         }
         catch { }
-        if (remota == null)
+        if (remote == null)
         {
             try
             {
-                string url = Cfg.UrlVersion ?? $"https://raw.githubusercontent.com/{Cfg.Repositorio}/main/VERSION";
+                string url = Config.VersionUrl ?? $"https://raw.githubusercontent.com/{Config.Repository}/main/VERSION";
                 using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(6) };
-                remota = Leer(http.GetStringAsync(url).GetAwaiter().GetResult().Split('\n')[0]);
-                if (remota != null)
-                    File.WriteAllText(Cache, JsonSerializer.Serialize(new Dictionary<string, string> { ["comprobado"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture), ["publicada"] = remota.ToString() }));
+                remote = Parse(http.GetStringAsync(url).GetAwaiter().GetResult().Split('\n')[0]);
+                if (remote != null)
+                    File.WriteAllText(CacheFile, JsonSerializer.Serialize(new Dictionary<string, string> { ["checked"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture), ["published"] = remote.ToString() }));
             }
             catch { }
         }
-        if (remota == null) return null;
-        return remota > local ? remota.ToString() : "";
+        if (remote == null) return null;
+        return remote > local ? remote.ToString() : "";
     }
 
-    /// <summary>Abre actualizar.ps1 en una ventana propia. Devuelve false si no se pudo.</summary>
-    public static bool Abrir()
+    /// <summary>Opens update.ps1 in its own window. Returns false if it could not.</summary>
+    public static bool OpenUpdater()
     {
         try
         {
-            string script = Path.Combine(Cfg.Instalacion, "actualizar.ps1");
+            string script = Path.Combine(Config.InstallDir, "update.ps1");
             if (!File.Exists(script)) return false;
             string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
-            Process.Start(new ProcessStartInfo(ps, $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Pausa") { UseShellExecute = true })?.Dispose();
+            Process.Start(new ProcessStartInfo(ps, $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Pause") { UseShellExecute = true })?.Dispose();
             return true;
         }
         catch { return false; }
     }
 }
 
-static class Registro
+static class PanelLog
 {
-    static readonly object L = new();
-    public static void Escribir(string m)
+    static readonly object Sync = new();
+    public static void Write(string message)
     {
-        lock (L)
+        lock (Sync)
         {
             try
             {
-                var fi = new FileInfo(Cfg.Log);
-                if (fi.Exists && fi.Length > 1_048_576) File.WriteAllText(Cfg.Log, "");
-                File.AppendAllText(Cfg.Log, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {m}{Environment.NewLine}");
+                var fi = new FileInfo(Config.LogFile);
+                if (fi.Exists && fi.Length > 1_048_576) File.WriteAllText(Config.LogFile, "");
+                File.AppendAllText(Config.LogFile, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}");
             }
             catch { }
         }
     }
 }
 
-/// <summary>Proceso cuya salida (normal y de error) se va acumulando en una cola, línea a línea.</summary>
-sealed class Flujo : IDisposable
+/// <summary>Process whose output (standard and error) piles up in a queue, line by line.</summary>
+sealed class StreamingProcess : IDisposable
 {
-    readonly Process _p;
-    public readonly ConcurrentQueue<(bool Err, string Linea)> Lineas = new();
-    public bool Vivo { get { try { return !_p.HasExited; } catch { return false; } } }
+    readonly Process _process;
+    public readonly ConcurrentQueue<(bool Err, string Line)> Lines = new();
+    public bool IsAlive { get { try { return !_process.HasExited; } catch { return false; } } }
+    volatile bool _stdoutDone, _stderrDone;
+    /// <summary>true when the process has ended and all of its output has been delivered (having ended is not enough).</summary>
+    public bool Drained => _stdoutDone && _stderrDone;
+    public int? ExitCode { get { try { return _process.HasExited ? _process.ExitCode : null; } catch { return null; } } }
 
-    public Flujo(string exe, IEnumerable<string> args)
+    public StreamingProcess(string exe, IEnumerable<string> args)
     {
         var psi = new ProcessStartInfo(exe)
         {
@@ -182,68 +240,68 @@ sealed class Flujo : IDisposable
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        _p = new Process { StartInfo = psi };
-        _p.OutputDataReceived += (_, e) => { if (e.Data != null) Lineas.Enqueue((false, e.Data)); };
-        _p.ErrorDataReceived += (_, e) => { if (e.Data != null) Lineas.Enqueue((true, e.Data)); };
-        _p.Start();
-        Hijos.Anotar(_p);
-        _p.BeginOutputReadLine();
-        _p.BeginErrorReadLine();
+        foreach (var arg in args) psi.ArgumentList.Add(arg);
+        _process = new Process { StartInfo = psi };
+        _process.OutputDataReceived += (_, e) => { if (e.Data != null) Lines.Enqueue((false, e.Data)); else _stdoutDone = true; };
+        _process.ErrorDataReceived += (_, e) => { if (e.Data != null) Lines.Enqueue((true, e.Data)); else _stderrDone = true; };
+        _process.Start();
+        ChildProcesses.Add(_process);
+        _process.BeginOutputReadLine();
+        _process.BeginErrorReadLine();
     }
 
     public void Dispose()
     {
-        Hijos.Quitar(_p);
-        try { if (!_p.HasExited) _p.Kill(true); } catch { }
-        try { _p.Dispose(); } catch { }
+        ChildProcesses.Remove(_process);
+        try { if (!_process.HasExited) _process.Kill(true); } catch { }
+        try { _process.Dispose(); } catch { }
     }
 }
 
 /// <summary>
-/// Los procesos docker (y sus ssh) que el panel tiene abiertos. Al salir se cierran todos: corren sin consola,
-/// así que cerrar la ventana no los alcanza y se quedarían colgados de una VM que se está apagando.
+/// The docker processes (and their ssh) the panel has open. On exit they are all closed: they run without a console,
+/// so closing the window does not reach them and they would be left hanging on a VM that is shutting down.
 /// </summary>
-static class Hijos
+static class ChildProcesses
 {
-    static readonly ConcurrentDictionary<int, Process> _vivos = new();
-    public static void Anotar(Process p) { try { _vivos[p.Id] = p; } catch { } }
-    public static void Quitar(Process p) { try { _vivos.TryRemove(p.Id, out _); } catch { } }
-    public static void CerrarTodos()
+    static readonly ConcurrentDictionary<int, Process> _alive = new();
+    public static void Add(Process p) { try { _alive[p.Id] = p; } catch { } }
+    public static void Remove(Process p) { try { _alive.TryRemove(p.Id, out _); } catch { } }
+    public static void KillAll()
     {
-        // Se quita cada uno por su clave: un Clear() al final borraria sin cerrar los que se anotaran entretanto.
-        foreach (var par in _vivos.ToArray())
+        // Each one is removed by its key: a Clear() at the end would remove, without closing them, any added meanwhile.
+        foreach (var pair in _alive.ToArray())
         {
-            try { if (!par.Value.HasExited) par.Value.Kill(true); } catch { }
-            _vivos.TryRemove(par.Key, out _);
+            try { if (!pair.Value.HasExited) pair.Value.Kill(true); } catch { }
+            _alive.TryRemove(pair.Key, out _);
         }
     }
 }
 
-/// <summary>Reloj que solo avanza: para plazos y esperas, que no deben notar un cambio de hora del sistema.</summary>
-static class Reloj
+/// <summary>A clock that only moves forward: for deadlines and waits, which must not notice a change of the system time.</summary>
+static class Clock
 {
-    static readonly DateTime _inicio = DateTime.UtcNow;
+    static readonly DateTime _start = DateTime.UtcNow;
     static readonly Stopwatch _sw = Stopwatch.StartNew();
-    public static DateTime Ahora => _inicio + _sw.Elapsed;
+    public static DateTime Now => _start + _sw.Elapsed;
 }
 
 static class Docker
 {
-    public static readonly string Exe = Buscar("docker.exe") ?? "docker";
+    public static readonly string Exe = FindInPath("docker.exe") ?? "docker";
 
-    static string? Buscar(string nombre)
+    static string? FindInPath(string name)
     {
-        foreach (var d in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
-            try { var f = Path.Combine(d.Trim(), nombre); if (File.Exists(f)) return f; } catch { }
+            try { var f = Path.Combine(dir.Trim(), name); if (File.Exists(f)) return f; } catch { }
         }
         return null;
     }
 
-    static IEnumerable<string> Args(string[] a) => new[] { "-H", Cfg.Host }.Concat(a);
+    static IEnumerable<string> Args(string[] a) => new[] { "-H", Config.Host }.Concat(a);
 
-    public static (int Codigo, string Salida, string Error) Ejecutar(int timeoutMs, params string[] a)
+    public static (int Code, string Output, string Error) Run(int timeoutMs, params string[] a)
     {
         var psi = new ProcessStartInfo(Exe)
         {
@@ -251,212 +309,211 @@ static class Docker
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
-        foreach (var x in Args(a)) psi.ArgumentList.Add(x);
+        foreach (var arg in Args(a)) psi.ArgumentList.Add(arg);
         Process? p = null;
         try
         {
             p = Process.Start(psi)!;
-            Hijos.Anotar(p);
-            var o = p.StandardOutput.ReadToEndAsync();
-            var e = p.StandardError.ReadToEndAsync();
-            if (!p.WaitForExit(timeoutMs)) { try { p.Kill(true); } catch { } return (-1, "", "tiempo agotado"); }
+            ChildProcesses.Add(p);
+            var stdout = p.StandardOutput.ReadToEndAsync();
+            var stderr = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(timeoutMs)) { try { p.Kill(true); } catch { } return (-1, "", I18n.T("timed out")); }
             p.WaitForExit();
-            return (p.ExitCode, o.Result, e.Result);
+            return (p.ExitCode, stdout.Result, stderr.Result);
         }
         catch (Exception ex) { return (-1, "", ex.Message); }
-        finally { if (p != null) { Hijos.Quitar(p); try { p.Dispose(); } catch { } } }
+        finally { if (p != null) { ChildProcesses.Remove(p); try { p.Dispose(); } catch { } } }
     }
 
-    public static Flujo Seguir(params string[] a) => new(Exe, Args(a));
+    public static StreamingProcess Follow(params string[] a) => new(Exe, Args(a));
 }
 
 static class Vm
 {
     /// <summary>
-    /// false solo si vmrun contestó bien y la VM no está en su lista. Ante cualquier duda (vmrun falla, no contesta
-    /// o contesta algo raro) devuelve true: es preferible un panel de más que una VM encendida sin panel.
+    /// false only if vmrun answered properly and the VM is not in its list. When in any doubt (vmrun fails, does not
+    /// answer or answers something odd) it returns true: one panel too many is better than a running VM without a panel.
     /// </summary>
-    public static bool Encendida()
+    public static bool IsRunning()
     {
         try
         {
-            var psi = new ProcessStartInfo(Cfg.Vmrun, "-T ws list") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+            var psi = new ProcessStartInfo(Config.Vmrun, "-T ws list") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
             using var p = Process.Start(psi)!;
-            var lectura = p.StandardOutput.ReadToEndAsync();
+            var output = p.StandardOutput.ReadToEndAsync();
             if (!p.WaitForExit(10_000)) { try { p.Kill(true); } catch { } return true; }
             p.WaitForExit();
-            string s = lectura.Result;
+            string s = output.Result;
             if (p.ExitCode != 0 || !s.Contains("Total running VMs", StringComparison.OrdinalIgnoreCase)) return true;
-            var rutas = s.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("Total running VMs", StringComparison.OrdinalIgnoreCase)).ToList();
-            // Una ruta listada que no existe tal como se lee es una ruta con letras que la consola no supo
-            // representar: podría ser la nuestra, así que cuenta como encendida.
-            return rutas.Any(l => MismaRuta(l, Cfg.Vmx)) || rutas.Any(l => !File.Exists(l));
+            var paths = s.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("Total running VMs", StringComparison.OrdinalIgnoreCase)).ToList();
+            // A listed path that does not exist as read is a path with letters the console could not represent:
+            // it could be ours, so it counts as running.
+            return paths.Any(l => SamePath(l, Config.Vmx)) || paths.Any(l => !File.Exists(l));
         }
         catch { return true; }
     }
 
     /// <summary>
-    /// Compara dos rutas sin distinguir mayúsculas y tratando cualquier tramo de letras no ASCII como igual: vmrun
-    /// escribe la ruta en una codificación que no tiene por qué ser la de esta consola, y una tilde mal leída no
-    /// debe hacer pasar por apagada una VM encendida.
+    /// Compares two paths ignoring case and treating any run of non-ASCII letters as equal: vmrun writes the path in an
+    /// encoding that need not be this console's, and a misread accent must not make a running VM look stopped.
     /// </summary>
-    public static bool MismaRuta(string a, string b)
+    public static bool SamePath(string a, string b)
     {
-        static string Norm(string x)
+        static string Normalize(string x)
         {
             x = x.Trim().Trim('"');
             if (x.Length == 0) return "";
             try { x = Path.GetFullPath(x); } catch { }
             return Regex.Replace(x.Replace('/', '\\').TrimEnd('\\').ToLowerInvariant(), @"[^\x00-\x7F]+", "?");
         }
-        string na = Norm(a);
-        return na.Length > 0 && na == Norm(b);
+        string na = Normalize(a);
+        return na.Length > 0 && na == Normalize(b);
     }
 
-    static string MarcaApagando => Path.Combine(Cfg.Carpeta, "apagando.txt");
-    public static void QuitarMarcaApagando() { try { File.Delete(MarcaApagando); } catch { } }
+    static string StoppingMarker => Path.Combine(Config.DataFolder, "stopping.txt");
+    public static void DeleteStoppingMarker() { try { File.Delete(StoppingMarker); } catch { } }
 
-    /// <summary>Pide a VMware el apagado ordenado. Devuelve el proceso de vmrun (o null) para poder ver si falló.</summary>
-    public static Process? PedirApagado()
+    /// <summary>Asks VMware for an orderly shutdown. Returns the vmrun process (or null) so that a failure can be seen.</summary>
+    public static Process? RequestShutdown()
     {
-        // Marca para docker-vm.ps1: si alguien usa docker mientras la VM termina de apagarse, tiene que esperar a
-        // que acabe y volver a encenderla, en vez de conectar con una VM que se está yendo.
-        try { File.WriteAllText(MarcaApagando, DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture)); } catch { }
-        return Process.Start(new ProcessStartInfo(Cfg.Vmrun, $"-T ws stop \"{Cfg.Vmx}\" soft") { UseShellExecute = false, CreateNoWindow = true });
+        // Marker for docker-vm.ps1: if someone uses docker while the VM is finishing its shutdown, it has to wait for it
+        // to finish and start it again, instead of connecting to a VM that is going away.
+        try { File.WriteAllText(StoppingMarker, DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture)); } catch { }
+        return Process.Start(new ProcessStartInfo(Config.Vmrun, $"-T ws stop \"{Config.Vmx}\" soft") { UseShellExecute = false, CreateNoWindow = true });
     }
 
     /// <summary>
-    /// El proceso de VMware que corresponde a esta VM. Si hay varias VMs encendidas se elige el que arrancó más
-    /// cerca del momento en que VMware creó el candado (.lck) en la carpeta de esta.
+    /// The VMware process that belongs to this VM. If several VMs are running, the one picked is the one that started
+    /// closest to the moment VMware created the lock (.lck) in this VM's folder.
     /// </summary>
-    public static Process? Proceso()
+    public static Process? FindProcess()
     {
-        static DateTime Inicio(Process p) { try { return p.StartTime; } catch { return DateTime.MinValue; } }
-        var todos = Process.GetProcessesByName("vmware-vmx");
-        if (todos.Length <= 1) return todos.FirstOrDefault();
+        static DateTime StartTime(Process p) { try { return p.StartTime; } catch { return DateTime.MinValue; } }
+        var all = Process.GetProcessesByName("vmware-vmx");
+        if (all.Length <= 1) return all.FirstOrDefault();
         try
         {
-            var candados = Directory.GetDirectories(Path.GetDirectoryName(Cfg.Vmx)!, "*.lck");
-            if (candados.Length > 0)
+            var locks = Directory.GetDirectories(Path.GetDirectoryName(Config.Vmx)!, "*.lck");
+            if (locks.Length > 0)
             {
-                var c = candados.Max(Directory.GetCreationTime);
-                return todos.OrderBy(p => Math.Abs((Inicio(p) - c).TotalSeconds)).First();
+                var c = locks.Max(Directory.GetCreationTime);
+                return all.OrderBy(p => Math.Abs((StartTime(p) - c).TotalSeconds)).First();
             }
         }
         catch { }
-        return todos.OrderByDescending(Inicio).First();
+        return all.OrderByDescending(StartTime).First();
     }
 }
 
-/// <summary>Cerrar la ventana pide el apagado ordenado de la VM.</summary>
-static class Cierre
+/// <summary>Closing the window requests an orderly shutdown of the VM.</summary>
+static class CloseHandler
 {
-    delegate bool Manejador(int tipo);
-    [DllImport("kernel32.dll")] static extern bool SetConsoleCtrlHandler(Manejador h, bool add);
-    static Manejador? _m;
-    public static volatile bool Saliendo;
+    delegate bool HandlerRoutine(int type);
+    [DllImport("kernel32.dll")] static extern bool SetConsoleCtrlHandler(HandlerRoutine h, bool add);
+    static HandlerRoutine? _handler;
+    public static volatile bool Exiting;
 
-    public static void Instalar() { _m = AlCerrar; SetConsoleCtrlHandler(_m, true); }
+    public static void Install() { _handler = OnCtrlEvent; SetConsoleCtrlHandler(_handler, true); }
 
-    static bool AlCerrar(int tipo)
+    static bool OnCtrlEvent(int type)
     {
-        // 2 = ventana cerrada. 5 (cierre de sesión) y 6 (apagado del equipo) se atienden por si llegan, pero Windows
-        // no se los entrega a un programa de consola que usa user32, como este: de eso se ocupa FinDeSesion.
-        // Ctrl+C se lee como tecla.
-        if (tipo != 2 && tipo != 5 && tipo != 6) return tipo == 0 || tipo == 1;
-        if (Saliendo) return false;
-        Saliendo = true;
-        Ventana.GuardarPosicion();
-        Registro.Escribir($"Ventana cerrada (señal {tipo}): se pide el apagado ordenado de la VM.");
-        try { Vm.PedirApagado()?.Dispose(); Hijos.CerrarTodos(); Thread.Sleep(2500); Hijos.CerrarTodos(); }
-        catch (Exception e) { Registro.Escribir("Error al pedir el apagado: " + e.Message); }
+        // 2 = window closed. 5 (sign-out) and 6 (system shutdown) are handled in case they arrive, but Windows does not
+        // deliver them to a console program that uses user32, like this one: SessionEnd takes care of that.
+        // Ctrl+C is read as a key.
+        if (type != 2 && type != 5 && type != 6) return type == 0 || type == 1;
+        if (Exiting) return false;
+        Exiting = true;
+        ConsoleWindow.SavePosition();
+        PanelLog.Write(I18n.T("Window closed (signal {0}): requesting an orderly shutdown of the VM.", type));
+        try { Vm.RequestShutdown()?.Dispose(); ChildProcesses.KillAll(); Thread.Sleep(2500); ChildProcesses.KillAll(); }
+        catch (Exception e) { PanelLog.Write(I18n.T("Error while requesting the shutdown: {0}", e.Message)); }
         return true;
     }
 }
 
 /// <summary>
-/// Apagado ordenado de la VM cuando Windows cierra la sesión, se reinicia o se apaga. El aviso de consola no sirve
-/// para esto (ver Cierre), así que se crea una ventana propia, nunca visible, que recibe WM_QUERYENDSESSION.
-/// Mientras la VM se apaga se pide a Windows que espere (ShutdownBlockReasonCreate).
+/// Orderly shutdown of the VM when Windows signs out, restarts or shuts down. The console notification does not work
+/// for this (see CloseHandler), so the panel creates its own window, never visible, that receives WM_QUERYENDSESSION.
+/// While the VM shuts down, Windows is asked to wait (ShutdownBlockReasonCreate).
 /// </summary>
-static class FinDeSesion
+static class SessionEnd
 {
-    delegate IntPtr Procedimiento(IntPtr h, uint m, IntPtr w, IntPtr l);
+    delegate IntPtr WndProc(IntPtr h, uint m, IntPtr w, IntPtr l);
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct WNDCLASS
     {
-        public uint style; public Procedimiento lpfnWndProc; public int cbClsExtra, cbWndExtra;
+        public uint style; public WndProc lpfnWndProc; public int cbClsExtra, cbWndExtra;
         public IntPtr hInstance, hIcon, hCursor, hbrBackground; public string? lpszMenuName; public string lpszClassName;
     }
     [StructLayout(LayoutKind.Sequential)]
     struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public int x, y; }
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern ushort RegisterClassW(ref WNDCLASS c);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern IntPtr CreateWindowExW(uint ex, string clase, string nombre, uint estilo, int x, int y, int w, int h, IntPtr padre, IntPtr menu, IntPtr inst, IntPtr param);
+    static extern IntPtr CreateWindowExW(uint ex, string className, string windowName, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
     [DllImport("user32.dll")] static extern IntPtr DefWindowProcW(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern int GetMessageW(out MSG m, IntPtr h, uint min, uint max);
     [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(ref MSG m);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool ShutdownBlockReasonCreate(IntPtr h, string motivo);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool ShutdownBlockReasonCreate(IntPtr h, string reason);
     [DllImport("user32.dll")] static extern bool ShutdownBlockReasonDestroy(IntPtr h);
-    [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandleW(IntPtr nombre);
+    [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandleW(IntPtr name);
 
-    public const string Clase = "docker-vm-fin-de-sesion";
-    static Procedimiento? _proc; // retenido en un campo para que siga vivo mientras exista la ventana
+    public const string ClassName = "docker-vm-session-end";
+    static WndProc? _proc; // kept in a field so that it stays alive as long as the window exists
 
-    public static void Instalar()
+    public static void Install()
     {
-        var hilo = new Thread(() =>
+        var thread = new Thread(() =>
         {
             try
             {
-                _proc = Atender;
-                var c = new WNDCLASS { lpfnWndProc = _proc, hInstance = GetModuleHandleW(IntPtr.Zero), lpszClassName = Clase };
-                if (RegisterClassW(ref c) == 0) { Registro.Escribir("Aviso de fin de sesión: no se pudo registrar la clase de ventana (error " + Marshal.GetLastWin32Error() + ")."); return; }
-                // De nivel superior aunque nunca se muestre: las ventanas "solo de mensajes" no reciben este aviso.
-                var h = CreateWindowExW(0, Clase, "docker-vm", 0x80000000 /* WS_POPUP */, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, c.hInstance, IntPtr.Zero);
-                if (h == IntPtr.Zero) { Registro.Escribir("Aviso de fin de sesión: no se pudo crear la ventana (error " + Marshal.GetLastWin32Error() + ")."); return; }
+                _proc = HandleMessage;
+                var c = new WNDCLASS { lpfnWndProc = _proc, hInstance = GetModuleHandleW(IntPtr.Zero), lpszClassName = ClassName };
+                if (RegisterClassW(ref c) == 0) { PanelLog.Write(I18n.T("Session-end notice: could not register the window class (error {0}).", Marshal.GetLastWin32Error())); return; }
+                // Top-level even though it is never shown: message-only windows do not receive this notification.
+                var h = CreateWindowExW(0, ClassName, "docker-vm", 0x80000000 /* WS_POPUP */, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, c.hInstance, IntPtr.Zero);
+                if (h == IntPtr.Zero) { PanelLog.Write(I18n.T("Session-end notice: could not create the window (error {0}).", Marshal.GetLastWin32Error())); return; }
                 while (GetMessageW(out var m, IntPtr.Zero, 0, 0) > 0) DispatchMessageW(ref m);
             }
-            catch (Exception e) { Registro.Escribir("No se pudo preparar el aviso de fin de sesión: " + e.Message); }
+            catch (Exception e) { PanelLog.Write(I18n.T("Could not set up the session-end notice: {0}", e.Message)); }
         })
-        { IsBackground = true, Name = "fin-de-sesion" };
-        hilo.Start();
+        { IsBackground = true, Name = "session-end" };
+        thread.Start();
     }
 
-    static IntPtr Atender(IntPtr h, uint m, IntPtr w, IntPtr l)
+    static IntPtr HandleMessage(IntPtr h, uint m, IntPtr w, IntPtr l)
     {
         const uint WM_QUERYENDSESSION = 0x0011, WM_ENDSESSION = 0x0016;
         if (m == WM_QUERYENDSESSION)
         {
-            // Solo se pregunta si se puede terminar; el usuario aún puede cancelar. Aquí no se apaga nada: se avisa
-            // a Windows de que habrá que esperar. Si quien pregunta es un instalador que quiere cerrar programas
-            // (ENDSESSION_CLOSEAPP) y no un apagado, la VM no tiene por qué apagarse.
-            if (((long)l & 0x1) == 0) ShutdownBlockReasonCreate(h, "Apagando la VM de Docker…");
+            // This only asks whether the session can end; the user can still cancel. Nothing is shut down here: Windows
+            // is told it will have to wait. If the one asking is an installer that wants to close programs
+            // (ENDSESSION_CLOSEAPP) and not a shutdown, the VM has no reason to shut down.
+            if (((long)l & 0x1) == 0) ShutdownBlockReasonCreate(h, I18n.T("Shutting down the Docker VM…"));
             return (IntPtr)1;
         }
         if (m == WM_ENDSESSION)
         {
-            bool termina = w != IntPtr.Zero, instalador = ((long)l & 0x1) != 0;
-            if (termina && !instalador)
+            bool ending = w != IntPtr.Zero, installer = ((long)l & 0x1) != 0;
+            if (ending && !installer)
             {
-                // La sesión termina de verdad. Se pide siempre (repetirlo no hace daño) y se espera siempre, también
-                // si el panel ya estaba apagando la VM: Windows aguarda mientras esta función no vuelva.
-                Cierre.Saliendo = true;
-                Ventana.GuardarPosicion();
-                Registro.Escribir("Windows cierra la sesión o se apaga: se pide el apagado ordenado de la VM.");
+                // The session really is ending. The shutdown is always requested (repeating it does no harm) and always
+                // waited for, also if the panel was already shutting the VM down: Windows waits until this function returns.
+                CloseHandler.Exiting = true;
+                ConsoleWindow.SavePosition();
+                PanelLog.Write(I18n.T("Windows is signing out or shutting down: requesting an orderly shutdown of the VM."));
                 try
                 {
-                    // Marca para docker-vm.ps1: durante el cierre de sesión ningún programa debe volver a encenderla.
-                    try { File.WriteAllText(Path.Combine(Cfg.Carpeta, "fin-de-sesion.txt"), DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture)); } catch { }
-                    Vm.PedirApagado()?.Dispose();
-                    Hijos.CerrarTodos();
-                    // Hasta 150 s: si la VM está actualizando su sistema, su apagado espera a que termine.
-                    var espera = Stopwatch.StartNew();
-                    bool encendida = true;
-                    while (espera.Elapsed.TotalSeconds < 150 && (encendida = Vm.Encendida())) Thread.Sleep(250);
-                    Registro.Escribir(encendida ? "La VM seguía encendida tras 150 s de espera." : "VM apagada.");
+                    // Marker for docker-vm.ps1: while the session ends, no program must start the VM again.
+                    try { File.WriteAllText(Path.Combine(Config.DataFolder, "session-ending.txt"), DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture)); } catch { }
+                    Vm.RequestShutdown()?.Dispose();
+                    ChildProcesses.KillAll();
+                    // Up to 150 s: if the VM is updating its system, its shutdown waits for that to finish.
+                    var wait = Stopwatch.StartNew();
+                    bool running = true;
+                    while (wait.Elapsed.TotalSeconds < 150 && (running = Vm.IsRunning())) Thread.Sleep(250);
+                    PanelLog.Write(running ? I18n.T("The VM was still running after waiting 150 s.") : I18n.T("VM shut down."));
                 }
-                catch (Exception e) { Registro.Escribir("Error al pedir el apagado: " + e.Message); }
+                catch (Exception e) { PanelLog.Write(I18n.T("Error while requesting the shutdown: {0}", e.Message)); }
             }
             ShutdownBlockReasonDestroy(h);
             return IntPtr.Zero;
@@ -465,16 +522,16 @@ static class FinDeSesion
     }
 }
 
-sealed record Contenedor(string Id, string Nombre, string Imagen, string Estado, string Status, string Puertos)
+sealed record Container(string Id, string Name, string Image, string State, string Status, string Ports)
 {
-    public bool EnMarcha => Estado == "running";
+    public bool IsRunning => State == "running";
 }
 
-sealed record Evento(DateTime Hora, string Icono, string Color, string Texto);
+sealed record ActivityEvent(DateTime Time, string Icon, string Color, string Text);
 
-static class Formato
+static class Formatting
 {
-    public static string Duracion(string s)
+    public static string ShortDuration(string s)
     {
         s = s.Replace("Less than a second", "<1 s").Replace("About a minute", "~1 min").Replace("About an hour", "~1 h")
              .Replace("an hour", "1 h").Replace("a minute", "1 min");
@@ -482,857 +539,1026 @@ static class Formato
         s = Regex.Replace(s, @"(\d+) minutes?", "$1 min");
         s = Regex.Replace(s, @"(\d+) hours?", "$1 h");
         s = Regex.Replace(s, @"(\d+) days?", "$1 d");
-        s = Regex.Replace(s, @"(\d+) weeks?", "$1 sem");
-        s = Regex.Replace(s, @"(\d+) months?", "$1 meses");
-        s = Regex.Replace(s, @"(\d+) years?", "$1 años");
+        s = Regex.Replace(s, @"(\d+) weeks?", m => I18n.T("{0} weeks", m.Groups[1].Value));
+        s = Regex.Replace(s, @"(\d+) months?", m => I18n.T("{0} months", m.Groups[1].Value));
+        s = Regex.Replace(s, @"(\d+) years?", m => I18n.T("{0} years", m.Groups[1].Value));
         return s;
     }
 
-    /// <summary>Estado legible, tiempo y color a partir de State y Status de docker ps.</summary>
-    public static (string Estado, string Tiempo, string Color) Estado(Contenedor c)
+    /// <summary>Readable state, time and color from the State and Status of docker ps.</summary>
+    public static (string State, string Time, string Color) StateOf(Container c)
     {
         var st = c.Status ?? "";
-        string salud = st.Contains("(healthy)") ? " · sano" : st.Contains("(unhealthy)") ? " · NO sano" : st.Contains("(health: starting)") ? " · arrancando" : "";
-        switch (c.Estado)
+        string health = st.Contains("(healthy)") ? " · " + I18n.T("healthy") : st.Contains("(unhealthy)") ? " · " + I18n.T("UNHEALTHY") : st.Contains("(health: starting)") ? " · " + I18n.T("starting") : "";
+        // Decided from docker's text and not from the translated one.
+        bool unhealthy = !st.Contains("(healthy)") && st.Contains("(unhealthy)");
+        switch (c.State)
         {
             case "running":
                 {
                     var m = Regex.Match(st, @"^Up (.+?)(?: \(|$)");
-                    return ("● en marcha" + salud, m.Success ? Duracion(m.Groups[1].Value) : "", salud.Contains("NO") ? "#e0af68" : "#9ece6a");
+                    return ("● " + I18n.T("running") + health, m.Success ? ShortDuration(m.Groups[1].Value) : "", unhealthy ? "#e0af68" : "#9ece6a");
                 }
             case "exited":
                 {
                     var m = Regex.Match(st, @"^Exited \((-?\d+)\) (.+) ago");
-                    if (!m.Success) return ("○ detenido", "", "#737aa2");
-                    return ($"○ detenido ({m.Groups[1].Value})", "hace " + Duracion(m.Groups[2].Value), m.Groups[1].Value == "0" ? "#737aa2" : "#f7768e");
+                    if (!m.Success) return ("○ " + I18n.T("stopped"), "", "#737aa2");
+                    return ($"○ {I18n.T("stopped")} ({m.Groups[1].Value})", I18n.T("{0} ago", ShortDuration(m.Groups[2].Value)), m.Groups[1].Value == "0" ? "#737aa2" : "#f7768e");
                 }
-            case "created": return ("○ creado", "", "#7aa2f7");
-            case "restarting": return ("» reiniciando", "", "#e0af68");
-            case "paused": return ("‖ pausado", "", "#e0af68");
-            case "dead": return ("✖ muerto", "", "#f7768e");
-            default: return (c.Estado, "", "#737aa2");
+            case "created": return ("○ " + I18n.T("created"), "", "#7aa2f7");
+            case "restarting": return ("» " + I18n.T("restarting"), "", "#e0af68");
+            case "paused": return ("‖ " + I18n.T("paused"), "", "#e0af68");
+            case "dead": return ("✖ " + I18n.T("dead"), "", "#f7768e");
+            default: return (c.State, "", "#737aa2");
         }
     }
 
-    public static string Puertos(string p) => string.Join("  ", (p ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+    public static string Ports(string p) => string.Join("  ", (p ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
         .Select(x => { var m = Regex.Match(x, @":(\d+)->(\d+)/(\w+)"); return m.Success ? $"{m.Groups[1].Value}→{m.Groups[2].Value}{(m.Groups[3].Value == "tcp" ? "" : "/" + m.Groups[3].Value)}" : null; })
         .Where(x => x != null).Distinct());
 
-    public static string Cortar(string s, int n) => n <= 1 ? "" : s.Length <= n ? s : s[..(n - 1)] + "…";
+    public static string Truncate(string s, int n) => n <= 1 ? "" : s.Length <= n ? s : s[..(n - 1)] + "…";
 
-    // Secuencias de escape (CSI, OSC terminado en BEL o en ESC \, y las de dos o tres caracteres) y, después,
-    // cualquier otro carácter de control: un log no debe poder mandar órdenes a la consola ni hacerla pitar.
-    static readonly Regex Ansi = new(@"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)?|[ -/]*[0-~])", RegexOptions.Compiled);
-    static readonly Regex Control = new(@"[\x00-\x1F\x7F-\x9F]", RegexOptions.Compiled);
-    public static string SinAnsi(string s) => Control.Replace(Ansi.Replace(s, "").Replace("\t", "    "), "");
-    /// <summary>Como SinAnsi, pero conservando los saltos de línea.</summary>
-    public static string Limpio(string? s) => string.Join("\n", (s ?? "").Split('\n').Select(SinAnsi));
+    // Escape sequences (CSI, OSC ended by BEL or by ESC \, and the two- or three-character ones) and, after that, any
+    // other control character: a log must not be able to send commands to the console or make it beep.
+    static readonly Regex AnsiEscape = new(@"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)?|[ -/]*[0-~])", RegexOptions.Compiled);
+    static readonly Regex ControlChars = new(@"[\x00-\x1F\x7F-\x9F]", RegexOptions.Compiled);
+    public static string StripAnsi(string s) => ControlChars.Replace(AnsiEscape.Replace(s, "").Replace("\t", "    "), "");
+    /// <summary>Like StripAnsi, but keeping the line breaks.</summary>
+    public static string Clean(string? s) => string.Join("\n", (s ?? "").Split('\n').Select(StripAnsi));
 
-    public static string Tecla(string k) => $"[#c0caf5 on #3b4261] {Markup.Escape(k)} [/]";
+    public static string KeyCap(string k) => $"[#c0caf5 on #3b4261] {Markup.Escape(k)} [/]";
 
-    public static string Barra(double pct, int ancho, string color)
+    public static string Bar(double pct, int width, string color)
     {
         pct = Math.Clamp(pct, 0, 100);
-        int llenos = (int)Math.Round(pct / 100 * ancho);
-        return $"[{color}]{new string('█', llenos)}[/][#292e42]{new string('█', ancho - llenos)}[/]";
+        int filled = (int)Math.Round(pct / 100 * width);
+        return $"[{color}]{new string('█', filled)}[/][#292e42]{new string('█', width - filled)}[/]";
     }
 
-    public static string Grafico(IReadOnlyList<double> v, int ancho)
+    public static string Sparkline(IReadOnlyList<double> v, int width)
     {
-        const string niveles = "▁▂▃▄▅▆▇█";
+        const string levels = "▁▂▃▄▅▆▇█";
         if (v.Count == 0) return "";
-        var datos = v.Skip(Math.Max(0, v.Count - ancho)).ToList();
-        double max = Math.Max(5, datos.Max());
-        return new string(datos.Select(x => niveles[(int)Math.Clamp(Math.Round(x / max * 7), 0, 7)]).ToArray());
+        var data = v.Skip(Math.Max(0, v.Count - width)).ToList();
+        double max = Math.Max(5, data.Max());
+        return new string(data.Select(x => levels[(int)Math.Clamp(Math.Round(x / max * 7), 0, 7)]).ToArray());
     }
 
-    public static double Porcentaje(string s) => double.TryParse((s ?? "").Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0;
+    public static double Percent(string s) => double.TryParse((s ?? "").Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0;
 }
 
-sealed class Panel
+sealed class Dashboard
 {
-    enum Modo { Menu, Log, Procesos, Consumo, Detalles, Confirmar, Apagando, Apagada }
+    enum Mode { Menu, Log, Processes, Usage, Details, Confirm, Stopping, Stopped }
 
-    Modo _modo = Modo.Menu;
-    List<Contenedor> _lista = new();
-    int _sel;
-    string? _selNombre;
-    DateTime? _listaHora;
-    string? _listaError;
-    readonly List<Evento> _eventos = new();
+    Mode _mode = Mode.Menu;
+    List<Container> _containers = new();
+    int _selected;
+    string? _selectedName;
+    DateTime? _listTime;
+    string? _listError;
+    readonly List<ActivityEvent> _events = new();
 
-    Flujo? _flujoEventos;
-    DateTime _proximoEventos = DateTime.MinValue;
-    Task<(List<Contenedor>? Lista, string? Error)>? _tareaLista;
-    bool _listaSucia = true;
-    DateTime _ultimoEvento = DateTime.MinValue, _proximaLista = DateTime.MinValue;
-    Task<bool>? _tareaVm;
-    DateTime _proximaVm = Reloj.Ahora.AddSeconds(5);
-    int _lecturasApagada;
+    StreamingProcess? _eventStream;
+    DateTime _nextEventStream = DateTime.MinValue;
+    Task<(List<Container>? Containers, string? Error)>? _listTask;
+    bool _listDirty = true;
+    DateTime _lastEvent = DateTime.MinValue, _nextList = DateTime.MinValue;
+    Task<bool>? _vmTask;
+    DateTime _nextVmCheck = Clock.Now.AddSeconds(5);
+    int _stoppedReadings;
 
-    readonly DateTime _desde;
-    readonly Process? _procVm;
+    readonly DateTime _since;
+    readonly Process? _vmProcess;
 
-    Contenedor? _actual;
-    Flujo? _flujoLog;
-    readonly List<(DateTime? Hora, bool Err, string Texto)> _log = new();
-    int _logDesp;
-    bool _logTermino;
+    Container? _current;
+    StreamingProcess? _logStream;
+    // Ns: Docker timestamp in nanoseconds since 1970 (0 if the line does not have one). Used to sort lines and to ask
+    // for "what came before this line".
+    readonly List<(long Ns, bool Err, string Text)> _log = new();
+    int _logScroll;
+    bool _logEnded;
 
-    Task<object?>? _tareaVista;
-    (Modo Modo, string Nombre) _tareaVistaDe;
-    object? _datosVista;
-    string? _errorVista;
-    DateTime _proximaVista, _horaVista;
-    readonly List<double> _histCpu = new();
+    // History: when a log is opened only the last lines are fetched, so that it shows up instantly. The earlier part is
+    // fetched in full when the user scrolls up to the start of what is loaded, and placed in front of it.
+    enum History { NotLoaded, Loading, Complete, Truncated, Failed }
+    const int InitialTail = 500;
+    const int MaxLog = 200_000;
+    History _history;
+    StreamingProcess? _historyStream;
+    readonly List<(long Ns, bool Err, string Text)> _earlierLog = new();
+    long _logBoundary;          // timestamp of the first loaded line when the earlier part was requested
+    bool _earlierLogTruncated, _logWantsMore, _logGoToTop, _logAtTop, _currentRemoved;
+    int _earlierLogShown;
+    static readonly Regex LogTimestamp = new(@"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z ?", RegexOptions.Compiled);
 
-    string? _mensaje;
-    DateTime _mensajeHasta;
-    DateTime _apagadaDesde, _apagandoDesde;
-    Task<bool>? _tareaApagado;
-    bool _salir;
-    DateTime _proximoTitulo, _proximaPosicion;
-    string _estadoVentana = "";
-    Task<string?>? _tareaVersion;
-    string? _versionNueva;
-    DateTime _proximaVersion = Reloj.Ahora.AddSeconds(15);
-    int _anchoPrevio, _altoPrevio;
+    Task<object?>? _viewTask;
+    (Mode Mode, string Name) _viewTaskFor;
+    object? _viewData;
+    string? _viewError;
+    DateTime _nextView, _viewTime;
+    readonly List<double> _cpuHistory = new();
 
-    public Panel()
+    string? _notice;
+    DateTime _noticeUntil;
+    DateTime _stoppedSince, _stoppingSince;
+    Task<bool>? _shutdownTask;
+    bool _quit;
+    DateTime _nextTitle, _nextPositionSave;
+    string _windowState = "";
+    Task<string?>? _versionTask;
+    string? _newVersion;
+    DateTime _nextVersionCheck = Clock.Now.AddSeconds(15);
+    int _lastWidth, _lastHeight;
+
+    public Dashboard()
     {
-        _procVm = Vm.Proceso();
-        try { _desde = _procVm?.StartTime ?? DateTime.Now; } catch { _desde = DateTime.Now; }
+        _vmProcess = Vm.FindProcess();
+        try { _since = _vmProcess?.StartTime ?? DateTime.Now; } catch { _since = DateTime.Now; }
     }
 
-    public void Ejecutar()
+    public void Run()
     {
         Console.OutputEncoding = Encoding.UTF8;
         Console.TreatControlCAsInput = true;
         Console.Write("\x1b[?1049h\x1b[?25l\x1b[2J");
-        Registro.Escribir($"Panel abierto. VM encendida desde {_desde:HH:mm:ss}.");
+        PanelLog.Write(I18n.T("Panel opened. VM running since {0:HH:mm:ss}.", _since));
         try
         {
-            var reloj = Stopwatch.StartNew();
-            long ultimoDibujo = -1000;
-            bool sucio = true;
-            while (!_salir)
+            var stopwatch = Stopwatch.StartNew();
+            long lastDraw = -1000;
+            bool dirty = true;
+            while (!_quit)
             {
-                sucio |= ProcesarEventos();
-                sucio |= ProcesarTareas();
-                Programar();
-                sucio |= Teclas();
-                if (sucio || reloj.ElapsedMilliseconds - ultimoDibujo >= 1000)
+                dirty |= ProcessEvents();
+                dirty |= ProcessTasks();
+                Schedule();
+                dirty |= HandleKeys();
+                if (dirty || stopwatch.ElapsedMilliseconds - lastDraw >= 1000)
                 {
-                    Dibujar();
-                    ultimoDibujo = reloj.ElapsedMilliseconds;
-                    sucio = false;
+                    Draw();
+                    lastDraw = stopwatch.ElapsedMilliseconds;
+                    dirty = false;
                 }
                 Thread.Sleep(40);
             }
         }
         finally
         {
-            _flujoEventos?.Dispose();
-            _flujoLog?.Dispose();
+            _eventStream?.Dispose();
+            _logStream?.Dispose();
+            _historyStream?.Dispose();
             Console.Write("\x1b[?25h\x1b[?1049l");
         }
     }
 
-    // ---------------------------------------------------------------- datos
+    // ---------------------------------------------------------------- data
 
-    bool ProcesarEventos()
+    bool ProcessEvents()
     {
-        bool cambio = false;
-        if (_flujoEventos == null) return false;
-        while (_flujoEventos.Lineas.TryDequeue(out var l))
+        bool changed = false;
+        if (_eventStream == null) return false;
+        while (_eventStream.Lines.TryDequeue(out var l))
         {
             if (l.Err) continue;
-            var ev = AEvento(l.Linea);
+            var ev = ParseEvent(l.Line);
             if (ev == null) continue;
-            _eventos.Insert(0, ev with { Texto = Formato.SinAnsi(ev.Texto) });
-            if (_eventos.Count > 200) _eventos.RemoveAt(_eventos.Count - 1);
-            _listaSucia = true;
-            _ultimoEvento = Reloj.Ahora;
-            Registro.Escribir(ev.Texto);
-            cambio = true;
+            _events.Insert(0, ev with { Text = Formatting.StripAnsi(ev.Text) });
+            if (_events.Count > 200) _events.RemoveAt(_events.Count - 1);
+            _listDirty = true;
+            _lastEvent = Clock.Now;
+            PanelLog.Write(ev.Text);
+            changed = true;
         }
-        return cambio;
+        return changed;
     }
 
-    static Evento? AEvento(string json)
+    static ActivityEvent? ParseEvent(string json)
     {
         try
         {
             using var d = JsonDocument.Parse(json);
             var j = d.RootElement;
-            string tipo = j.TryGetProperty("Type", out var t) ? t.GetString() ?? "" : "";
-            string accion = j.TryGetProperty("Action", out var a) ? a.GetString() ?? "" : "";
+            string type = j.TryGetProperty("Type", out var t) ? t.GetString() ?? "" : "";
+            string action = j.TryGetProperty("Action", out var a) ? a.GetString() ?? "" : "";
             string Attr(string n) => j.TryGetProperty("Actor", out var ac) && ac.TryGetProperty("Attributes", out var at) && at.TryGetProperty(n, out var v) ? v.GetString() ?? "" : "";
-            var hora = j.TryGetProperty("time", out var tm) && tm.TryGetInt64(out var s) ? DateTimeOffset.FromUnixTimeSeconds(s).LocalDateTime : DateTime.Now;
-            string nombre = Attr("name"), imagen = Attr("image"), codigo = Attr("exitCode");
-            if (tipo == "container")
+            var time = j.TryGetProperty("time", out var tm) && tm.TryGetInt64(out var s) ? DateTimeOffset.FromUnixTimeSeconds(s).LocalDateTime : DateTime.Now;
+            string name = Attr("name"), image = Attr("image"), exitCode = Attr("exitCode");
+            if (type == "container")
             {
-                if (accion == "create") return new(hora, "✚", "#7aa2f7", $"{nombre} creado ({imagen})");
-                if (accion == "start") return new(hora, "►", "#9ece6a", $"{nombre} arrancado");
-                if (accion == "restart") return new(hora, "»", "#9ece6a", $"{nombre} reiniciado");
-                if (accion == "die") return new(hora, "■", codigo == "0" ? "#e0af68" : "#f7768e", $"{nombre} terminó (código {codigo})");
-                if (accion == "destroy") return new(hora, "✖", "#737aa2", $"{nombre} eliminado");
-                if (accion == "oom") return new(hora, "!", "#f7768e", $"{nombre} se quedó sin memoria");
-                if (accion == "pause") return new(hora, "‖", "#e0af68", $"{nombre} pausado");
-                if (accion == "unpause") return new(hora, "►", "#9ece6a", $"{nombre} reanudado");
-                if (accion.StartsWith("health_status"))
+                if (action == "create") return new(time, "✚", "#7aa2f7", I18n.T("{0} created ({1})", name, image));
+                if (action == "start") return new(time, "►", "#9ece6a", I18n.T("{0} started", name));
+                if (action == "restart") return new(time, "»", "#9ece6a", I18n.T("{0} restarted", name));
+                if (action == "die") return new(time, "■", exitCode == "0" ? "#e0af68" : "#f7768e", I18n.T("{0} exited (code {1})", name, exitCode));
+                if (action == "destroy") return new(time, "✖", "#737aa2", I18n.T("{0} removed", name));
+                if (action == "oom") return new(time, "!", "#f7768e", I18n.T("{0} ran out of memory", name));
+                if (action == "pause") return new(time, "‖", "#e0af68", I18n.T("{0} paused", name));
+                if (action == "unpause") return new(time, "►", "#9ece6a", I18n.T("{0} resumed", name));
+                if (action.StartsWith("health_status"))
                 {
-                    var e = accion.Replace("health_status:", "").Trim();
-                    return new(hora, "♥", e == "healthy" ? "#9ece6a" : "#e0af68", $"{nombre}: salud {(e == "healthy" ? "correcta" : e)}");
+                    var e = action.Replace("health_status:", "").Trim();
+                    return new(time, "♥", e == "healthy" ? "#9ece6a" : "#e0af68", e == "healthy" ? I18n.T("{0}: health OK", name) : I18n.T("{0}: health {1}", name, e));
                 }
                 return null;
             }
-            if (tipo == "image")
+            if (type == "image")
             {
-                string img = j.TryGetProperty("Actor", out var ac2) && ac2.TryGetProperty("ID", out var id) ? id.GetString() ?? nombre : nombre;
-                if (accion == "pull") return new(hora, "↓", "#7dcfff", $"imagen descargada: {img}");
-                if (accion == "delete") return new(hora, "✖", "#737aa2", $"imagen borrada: {img}");
-                if (accion is "load" or "import") return new(hora, "↓", "#7dcfff", $"imagen cargada: {img}");
+                string img = j.TryGetProperty("Actor", out var ac2) && ac2.TryGetProperty("ID", out var id) ? id.GetString() ?? name : name;
+                if (action == "pull") return new(time, "↓", "#7dcfff", I18n.T("image pulled: {0}", img));
+                if (action == "delete") return new(time, "✖", "#737aa2", I18n.T("image deleted: {0}", img));
+                if (action is "load" or "import") return new(time, "↓", "#7dcfff", I18n.T("image loaded: {0}", img));
             }
         }
         catch { }
         return null;
     }
 
-    static (List<Contenedor>? Lista, string? Error) LeerLista()
+    static (List<Container>? Containers, string? Error) ReadContainerList()
     {
-        var r = Docker.Ejecutar(20_000, "ps", "-a", "--format", "{{json .}}");
-        if (r.Codigo != 0) return (null, string.IsNullOrWhiteSpace(r.Error) ? "no se pudo leer la lista" : r.Error.Trim().Split('\n')[0]);
-        var l = new List<Contenedor>();
-        foreach (var linea in r.Salida.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        var r = Docker.Run(20_000, "ps", "-a", "--format", "{{json .}}");
+        if (r.Code != 0) return (null, string.IsNullOrWhiteSpace(r.Error) ? I18n.T("could not read the list") : r.Error.Trim().Split('\n')[0]);
+        var list = new List<Container>();
+        foreach (var line in r.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             try
             {
-                using var d = JsonDocument.Parse(linea);
+                using var d = JsonDocument.Parse(line);
                 var j = d.RootElement;
-                string S(string n) => j.TryGetProperty(n, out var v) ? Formato.SinAnsi(v.GetString() ?? "") : "";
-                l.Add(new Contenedor(S("ID"), S("Names"), S("Image"), S("State"), S("Status"), S("Ports")));
+                string S(string n) => j.TryGetProperty(n, out var v) ? Formatting.StripAnsi(v.GetString() ?? "") : "";
+                list.Add(new Container(S("ID"), S("Names"), S("Image"), S("State"), S("Status"), S("Ports")));
             }
             catch { }
         }
-        return (l.OrderBy(c => c.EnMarcha ? 0 : 1).ThenBy(c => c.Nombre, StringComparer.OrdinalIgnoreCase).ToList(), null);
+        return (list.OrderBy(c => c.IsRunning ? 0 : 1).ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList(), null);
     }
 
-    bool ProcesarTareas()
+    bool ProcessTasks()
     {
-        bool cambio = false;
-        if (_tareaLista is { IsCompleted: true })
+        bool changed = false;
+        if (_listTask is { IsCompleted: true })
         {
-            var (lista, error) = _tareaLista.Result;
-            _tareaLista = null;
-            if (lista != null)
+            var (list, error) = _listTask.Result;
+            _listTask = null;
+            if (list != null)
             {
-                _lista = lista;
-                _listaHora = DateTime.Now;
-                _listaError = null;
-                int i = _selNombre == null ? -1 : _lista.FindIndex(c => c.Nombre == _selNombre);
-                _sel = i >= 0 ? i : Math.Clamp(_sel, 0, Math.Max(0, _lista.Count - 1));
-                _selNombre = _lista.Count > 0 ? _lista[_sel].Nombre : null;
-                if (_actual != null) _actual = _lista.FirstOrDefault(c => c.Nombre == _actual.Nombre) ?? _actual;
-            }
-            else _listaError = Formato.Limpio(error);
-            cambio = true;
-        }
-        if (_tareaVm is { IsCompleted: true })
-        {
-            bool encendida = _tareaVm.Result;
-            _tareaVm = null;
-            _lecturasApagada = encendida ? 0 : _lecturasApagada + 1;
-            // Dos lecturas seguidas antes de darla por apagada: una sola puede ser un tropiezo de vmrun.
-            if (_lecturasApagada >= 2 && _modo != Modo.Apagando && _modo != Modo.Apagada)
-            {
-                _modo = Modo.Apagada;
-                _apagadaDesde = Reloj.Ahora;
-                Registro.Escribir(Cierre.Saliendo ? "La VM ya está apagada; el panel se cierra." : "La VM se apagó por otro camino; el panel se cierra.");
-                Cierre.Saliendo = true;
-                _flujoEventos?.Dispose(); _flujoEventos = null;
-                _flujoLog?.Dispose(); _flujoLog = null;
-                cambio = true;
-            }
-            else if (encendida && _modo == Modo.Apagada)
-            {
-                // Alguien la volvió a encender antes de que el panel se cerrara: sigue haciendo falta.
-                _modo = Modo.Menu;
-                _actual = null;
-                Cierre.Saliendo = false;
-                _listaSucia = true;
-                Registro.Escribir("La VM vuelve a estar encendida; el panel sigue abierto.");
-                Aviso("La VM vuelve a estar encendida.");
-                cambio = true;
-            }
-        }
-        if (_tareaVista is { IsCompleted: true })
-        {
-            var tarea = _tareaVista;
-            _tareaVista = null;
-            // Si mientras tanto se cambió de vista o de contenedor, el resultado ya no corresponde: se descarta.
-            if (_tareaVistaDe == (_modo, _actual?.Nombre ?? ""))
-            {
-                try { _datosVista = tarea.Result; _errorVista = null; }
-                catch (Exception e) { _datosVista = null; _errorVista = Formato.Limpio(e.InnerException?.Message ?? e.Message); }
-                if (_datosVista is string err) { _errorVista = Formato.Limpio(err); _datosVista = null; }
-                if (_modo == Modo.Consumo && _datosVista is Dictionary<string, string> st) { _histCpu.Add(Formato.Porcentaje(st.GetValueOrDefault("CPUPerc", "0"))); if (_histCpu.Count > 120) _histCpu.RemoveAt(0); }
-                _horaVista = DateTime.Now;
-                cambio = true;
-            }
-            else _proximaVista = DateTime.MinValue;
-        }
-        if (_tareaVersion is { IsCompleted: true })
-        {
-            string? antes = _versionNueva;
-            // null = no se pudo comprobar: se deja el aviso como estuviera.
-            try { if (_tareaVersion.Result is { } v) _versionNueva = v.Length > 0 ? v : null; } catch { }
-            _tareaVersion = null;
-            if (_versionNueva != antes) cambio = true;
-        }
-        if (_flujoLog != null)
-        {
-            while (_flujoLog.Lineas.TryDequeue(out var l))
-            {
-                var t = Formato.SinAnsi(l.Linea);
-                DateTime? h = null;
-                var m = Regex.Match(t, @"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z ?");
-                if (m.Success)
+                _containers = list;
+                _listTime = DateTime.Now;
+                _listError = null;
+                int i = _selectedName == null ? -1 : _containers.FindIndex(c => c.Name == _selectedName);
+                _selected = i >= 0 ? i : Math.Clamp(_selected, 0, Math.Max(0, _containers.Count - 1));
+                _selectedName = _containers.Count > 0 ? _containers[_selected].Name : null;
+                if (_current != null)
                 {
-                    h = DateTime.SpecifyKind(DateTime.ParseExact(m.Groups[1].Value, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture), DateTimeKind.Utc).ToLocalTime();
-                    t = t[m.Length..];
+                    var stillThere = _containers.FirstOrDefault(c => c.Name == _current.Name);
+                    _currentRemoved = stillThere == null;
+                    _current = stillThere ?? _current;
                 }
-                _log.Add((h, l.Err, t));
-                if (_logDesp > 0) _logDesp++;   // si el usuario está mirando más arriba, no mover su vista
-                cambio = true;
             }
-            if (_log.Count > 5000) _log.RemoveRange(0, _log.Count - 5000);
-            if (!_flujoLog.Vivo && !_logTermino && _flujoLog.Lineas.IsEmpty) { _logTermino = true; cambio = true; }
+            else _listError = Formatting.Clean(error);
+            changed = true;
         }
-        if (_modo == Modo.Apagada && (Reloj.Ahora - _apagadaDesde).TotalSeconds >= 10) _salir = true;
-        if (_tareaApagado is { IsCompleted: true } && _modo == Modo.Apagando)
+        if (_vmTask is { IsCompleted: true })
         {
-            bool apagada = false;
-            try { apagada = _tareaApagado.Result; } catch { }
-            _tareaApagado = null;
-            cambio = true;
-            if (apagada) { _modo = Modo.Apagada; _apagadaDesde = Reloj.Ahora.AddSeconds(-7); _lecturasApagada = 2; }
+            bool running = _vmTask.Result;
+            _vmTask = null;
+            _stoppedReadings = running ? 0 : _stoppedReadings + 1;
+            // Two readings in a row before taking it as off: a single one can be a vmrun hiccup.
+            if (_stoppedReadings >= 2 && _mode != Mode.Stopping && _mode != Mode.Stopped)
+            {
+                _mode = Mode.Stopped;
+                _stoppedSince = Clock.Now;
+                PanelLog.Write(CloseHandler.Exiting ? I18n.T("The VM is already off; the panel is closing.") : I18n.T("The VM was shut down some other way; the panel is closing."));
+                CloseHandler.Exiting = true;
+                _eventStream?.Dispose(); _eventStream = null;
+                CloseLog();
+                changed = true;
+            }
+            else if (running && _mode == Mode.Stopped)
+            {
+                // Someone started it again before the panel closed: the panel is still needed.
+                _mode = Mode.Menu;
+                _current = null;
+                CloseHandler.Exiting = false;
+                _listDirty = true;
+                PanelLog.Write(I18n.T("The VM is running again; the panel stays open."));
+                Notify(I18n.T("The VM is running again."));
+                changed = true;
+            }
+        }
+        if (_viewTask is { IsCompleted: true })
+        {
+            var task = _viewTask;
+            _viewTask = null;
+            // If the view or the container changed in the meantime, the result no longer applies: it is discarded.
+            if (_viewTaskFor == (_mode, _current?.Name ?? ""))
+            {
+                try { _viewData = task.Result; _viewError = null; }
+                catch (Exception e) { _viewData = null; _viewError = Formatting.Clean(e.InnerException?.Message ?? e.Message); }
+                if (_viewData is string err) { _viewError = Formatting.Clean(err); _viewData = null; }
+                if (_mode == Mode.Usage && _viewData is Dictionary<string, string> st) { _cpuHistory.Add(Formatting.Percent(st.GetValueOrDefault("CPUPerc", "0"))); if (_cpuHistory.Count > 120) _cpuHistory.RemoveAt(0); }
+                _viewTime = DateTime.Now;
+                changed = true;
+            }
+            else _nextView = DateTime.MinValue;
+        }
+        if (_versionTask is { IsCompleted: true })
+        {
+            string? before = _newVersion;
+            // null = it could not be checked: the notice is left as it was.
+            try { if (_versionTask.Result is { } v) _newVersion = v.Length > 0 ? v : null; } catch { }
+            _versionTask = null;
+            if (_newVersion != before) changed = true;
+        }
+        if (_logStream != null)
+        {
+            while (_logStream.Lines.TryDequeue(out var l))
+            {
+                var (ns, t) = SplitLine(l.Line);
+                // Standard output and error arrive through different pipes, so a line can arrive somewhat after a later
+                // one: it is put in its place according to its timestamp.
+                int pos = _log.Count;
+                if (ns > 0) { int limit = Math.Max(0, _log.Count - 500); while (pos > limit && _log[pos - 1].Ns > ns) pos--; }
+                _log.Insert(pos, (ns, l.Err, t));
+                if (_logScroll > 0) _logScroll++;   // if the user is looking further up, do not move their view
+                changed = true;
+            }
+            if (_log.Count > MaxLog + 20_000)
+            {
+                _log.RemoveRange(0, _log.Count - MaxLog);
+                CloseHistory(); _history = History.Truncated;
+            }
+            if (_logStream.Drained && !_logEnded && _logStream.Lines.IsEmpty) { _logEnded = true; changed = true; }
+        }
+        if (_logWantsMore)
+        {
+            _logWantsMore = false;
+            if (_mode == Mode.Log && _history == History.NotLoaded && _current != null && _log.Count > 0) { RequestHistory(); changed = true; }
+        }
+        if (_historyStream != null)
+        {
+            while (_historyStream.Lines.TryDequeue(out var l))
+            {
+                var (ns, t) = SplitLine(l.Line);
+                _earlierLog.Add((ns, l.Err, t));
+            }
+            // Of a huge log the most recent part is kept, which is the part that joins what is already loaded.
+            if (_earlierLog.Count > MaxLog + 20_000) { _earlierLog.RemoveRange(0, _earlierLog.Count - MaxLog); _earlierLogTruncated = true; }
+            if (_earlierLog.Count / 2000 != _earlierLogShown) { _earlierLogShown = _earlierLog.Count / 2000; changed = true; }
+            // Drained comes when the output closes, a moment before the process reports its exit code.
+            if (_historyStream.Drained && _historyStream.ExitCode != null && _historyStream.Lines.IsEmpty) { FinishHistory(); changed = true; }
+        }
+        if (_mode == Mode.Stopped && (Clock.Now - _stoppedSince).TotalSeconds >= 10) _quit = true;
+        if (_shutdownTask is { IsCompleted: true } && _mode == Mode.Stopping)
+        {
+            bool stopped = false;
+            try { stopped = _shutdownTask.Result; } catch { }
+            _shutdownTask = null;
+            changed = true;
+            if (stopped) { _mode = Mode.Stopped; _stoppedSince = Clock.Now.AddSeconds(-7); _stoppedReadings = 2; }
             else
             {
-                // No se apagó (el sistema de la VM no respondió, o tarda demasiado): el panel sigue, para no dejarla sin él.
-                _modo = Modo.Menu;
-                Cierre.Saliendo = false;
-                _listaSucia = true;
-                Aviso("La VM no se apagó: sigue encendida.");
+                // It did not shut down (the VM's system did not respond, or it takes too long): the panel stays, so as not to leave the VM without it.
+                _mode = Mode.Menu;
+                CloseHandler.Exiting = false;
+                _listDirty = true;
+                Notify(I18n.T("The VM did not shut down: it is still running."));
             }
         }
-        return cambio;
+        return changed;
     }
 
-    void Programar()
+    void Schedule()
     {
-        var ahora = Reloj.Ahora;
-        if (ahora >= _proximaPosicion) { _proximaPosicion = ahora.AddSeconds(2); Ventana.GuardarPosicion(); }
-        // El icono y el título acompañan al estado, también mientras la VM se apaga.
-        string estadoVentana = _modo switch { Modo.Apagando => "apagando", Modo.Apagada => "apagada", _ => "encendida" };
-        if (estadoVentana != _estadoVentana) { _estadoVentana = estadoVentana; _proximoTitulo = ahora; Ventana.Icono(estadoVentana); }
-        if (ahora >= _proximoTitulo)
+        var now = Clock.Now;
+        if (now >= _nextPositionSave) { _nextPositionSave = now.AddSeconds(2); ConsoleWindow.SavePosition(); }
+        // The icon and the title follow the state, also while the VM is shutting down.
+        string windowState = _mode switch { Mode.Stopping => "stopping", Mode.Stopped => "stopped", _ => "running" };
+        if (windowState != _windowState) { _windowState = windowState; _nextTitle = now; ConsoleWindow.SetIcon(windowState); }
+        if (now >= _nextTitle)
         {
-            _proximoTitulo = ahora.AddSeconds(5);
-            var t = DateTime.Now - _desde;
-            Console.Title = _modo switch
+            _nextTitle = now.AddSeconds(5);
+            var t = DateTime.Now - _since;
+            Console.Title = _mode switch
             {
-                Modo.Apagando => "docker-vm ◐ apagando…",
-                Modo.Apagada => "docker-vm ○ apagada",
-                _ => $"docker-vm ● encendida · {(int)t.TotalHours} h {t.Minutes:00} min · {_lista.Count(c => c.EnMarcha)} en marcha",
+                Mode.Stopping => $"docker-vm ◐ {I18n.T("shutting down…")}",
+                Mode.Stopped => $"docker-vm ○ {I18n.T("off")}",
+                _ => $"docker-vm ● {I18n.T("on")} · {(int)t.TotalHours} h {t.Minutes:00} min · {I18n.T("{0} running", _containers.Count(c => c.IsRunning))}",
             };
         }
-        // Mientras se muestra "apagada" se sigue mirando (más a menudo): si la VM reaparece, el panel no debe cerrarse.
-        if (_tareaVm == null && _modo != Modo.Apagando && ahora >= _proximaVm)
+        // While "off" is shown the panel keeps checking (more often): if the VM comes back, the panel must not close.
+        if (_vmTask == null && _mode != Mode.Stopping && now >= _nextVmCheck)
         {
-            _proximaVm = ahora.AddSeconds(_modo == Modo.Apagada || _lecturasApagada > 0 ? 2 : 5);
-            _tareaVm = Task.Run(Vm.Encendida);
+            _nextVmCheck = now.AddSeconds(_mode == Mode.Stopped || _stoppedReadings > 0 ? 2 : 5);
+            _vmTask = Task.Run(Vm.IsRunning);
         }
-        if (_modo is Modo.Apagando or Modo.Apagada || Cierre.Saliendo) return;
-        if ((_flujoEventos == null || !_flujoEventos.Vivo) && ahora >= _proximoEventos)
+        if (_mode is Mode.Stopping or Mode.Stopped || CloseHandler.Exiting) return;
+        if ((_eventStream == null || !_eventStream.IsAlive) && now >= _nextEventStream)
         {
-            _flujoEventos?.Dispose();
-            try { _flujoEventos = Docker.Seguir("events", "--filter", "type=container", "--filter", "type=image", "--format", "{{json .}}"); } catch { _flujoEventos = null; }
-            _proximoEventos = ahora.AddSeconds(10);
+            _eventStream?.Dispose();
+            try { _eventStream = Docker.Follow("events", "--filter", "type=container", "--filter", "type=image", "--format", "{{json .}}"); } catch { _eventStream = null; }
+            _nextEventStream = now.AddSeconds(10);
         }
-        if (_tareaLista == null && ((_listaSucia && (ahora - _ultimoEvento).TotalMilliseconds > 600) || ahora >= _proximaLista))
+        if (_listTask == null && ((_listDirty && (now - _lastEvent).TotalMilliseconds > 600) || now >= _nextList))
         {
-            _listaSucia = false;
-            _proximaLista = ahora.AddSeconds(30);
-            _tareaLista = Task.Run(LeerLista);
+            _listDirty = false;
+            _nextList = now.AddSeconds(30);
+            _listTask = Task.Run(ReadContainerList);
         }
-        if (_tareaVersion == null && ahora >= _proximaVersion)
+        if (_versionTask == null && now >= _nextVersionCheck)
         {
-            _proximaVersion = ahora.AddHours(6);
-            _tareaVersion = Task.Run(Actualizacion.Comprobar);
+            _nextVersionCheck = now.AddHours(6);
+            _versionTask = Task.Run(UpdateCheck.Check);
         }
-        if (_tareaVista == null && _actual != null && ahora >= _proximaVista)
+        if (_viewTask == null && _current != null && now >= _nextView)
         {
-            var nombre = _actual.Nombre;
-            _tareaVistaDe = (_modo, nombre);
-            if (_modo == Modo.Procesos) { _proximaVista = ahora.AddSeconds(5); _tareaVista = Task.Run(() => LeerProcesos(nombre)); }
-            else if (_modo == Modo.Consumo) { _proximaVista = ahora.AddSeconds(3); _tareaVista = Task.Run(() => LeerConsumo(nombre)); }
-            else if (_modo == Modo.Detalles) { _proximaVista = DateTime.MaxValue; _tareaVista = Task.Run(() => LeerDetalles(nombre)); }
+            var name = _current.Name;
+            _viewTaskFor = (_mode, name);
+            if (_mode == Mode.Processes) { _nextView = now.AddSeconds(5); _viewTask = Task.Run(() => ReadProcesses(name)); }
+            else if (_mode == Mode.Usage) { _nextView = now.AddSeconds(3); _viewTask = Task.Run(() => ReadUsage(name)); }
+            else if (_mode == Mode.Details) { _nextView = DateTime.MaxValue; _viewTask = Task.Run(() => ReadDetails(name)); }
         }
     }
 
-    static object? LeerProcesos(string nombre)
+    static object? ReadProcesses(string name)
     {
-        var r = Docker.Ejecutar(20_000, "top", nombre, "-eo", "pid,user,etime,pcpu,rss,args");
-        if (r.Codigo != 0) return r.Error.Trim().Split('\n')[0];
-        var filas = new List<string[]>();
-        foreach (var l in r.Salida.Split('\n', StringSplitOptions.RemoveEmptyEntries).Skip(1))
+        var r = Docker.Run(20_000, "top", name, "-eo", "pid,user,etime,pcpu,rss,args");
+        if (r.Code != 0) return r.Error.Trim().Split('\n')[0];
+        var rows = new List<string[]>();
+        foreach (var l in r.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Skip(1))
         {
             var m = Regex.Match(l.TrimEnd(), @"^\s*(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$");
-            if (m.Success) filas.Add(Enumerable.Range(1, 6).Select(i => Formato.SinAnsi(m.Groups[i].Value)).ToArray());
+            if (m.Success) rows.Add(Enumerable.Range(1, 6).Select(i => Formatting.StripAnsi(m.Groups[i].Value)).ToArray());
         }
-        return filas;
+        return rows;
     }
 
-    static object? LeerConsumo(string nombre)
+    static object? ReadUsage(string name)
     {
-        var r = Docker.Ejecutar(20_000, "stats", "--no-stream", "--format", "{{json .}}", nombre);
-        if (r.Codigo != 0) return r.Error.Trim().Split('\n')[0];
-        using var d = JsonDocument.Parse(r.Salida.Trim().Split('\n')[0]);
-        return d.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => Formato.SinAnsi(p.Value.ToString()));
+        var r = Docker.Run(20_000, "stats", "--no-stream", "--format", "{{json .}}", name);
+        if (r.Code != 0) return r.Error.Trim().Split('\n')[0];
+        using var d = JsonDocument.Parse(r.Output.Trim().Split('\n')[0]);
+        return d.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => Formatting.StripAnsi(p.Value.ToString()));
     }
 
-    static object? LeerDetalles(string nombre)
+    static object? ReadDetails(string name)
     {
-        var r = Docker.Ejecutar(20_000, "inspect", nombre);
-        if (r.Codigo != 0) return r.Error.Trim().Split('\n')[0];
-        using var d = JsonDocument.Parse(r.Salida);
+        var r = Docker.Run(20_000, "inspect", name);
+        if (r.Code != 0) return r.Error.Trim().Split('\n')[0];
+        using var d = JsonDocument.Parse(r.Output);
         var c = d.RootElement[0];
-        var filas = new List<(string, string)>();
+        var rows = new List<(string, string)>();
         string S(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind != JsonValueKind.Null ? v.ToString() : "";
         var cfg = c.GetProperty("Config");
         var st = c.GetProperty("State");
-        var ns = c.GetProperty("NetworkSettings");
-        filas.Add(("Imagen", S(cfg, "Image")));
+        var net = c.GetProperty("NetworkSettings");
+        rows.Add((I18n.T("Image"), S(cfg, "Image")));
         var args = c.TryGetProperty("Args", out var ar) && ar.ValueKind == JsonValueKind.Array ? string.Join(" ", ar.EnumerateArray().Select(x => x.GetString())) : "";
-        filas.Add(("Comando", $"{S(c, "Path")} {args}".Trim()));
-        string Fecha(string s) => DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var f) && f.Year > 1 ? f.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "—";
-        var estado = S(st, "Status");
-        filas.Add(("Estado", estado == "running" ? "en marcha" : $"{estado} (código {S(st, "ExitCode")})"));
-        filas.Add(("Arrancado", Fecha(S(st, "StartedAt"))));
-        if (estado != "running") filas.Add(("Terminó", Fecha(S(st, "FinishedAt"))));
-        filas.Add(("Reinicios", S(c, "RestartCount")));
-        var puertos = new List<string>();
-        if (ns.TryGetProperty("Ports", out var pts) && pts.ValueKind == JsonValueKind.Object)
+        rows.Add((I18n.T("Command"), $"{S(c, "Path")} {args}".Trim()));
+        string LocalTime(string s) => DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var f) && f.Year > 1 ? f.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "—";
+        var status = S(st, "Status");
+        rows.Add((I18n.T("Status"), status == "running" ? I18n.T("running") : I18n.T("{0} (code {1})", status, S(st, "ExitCode"))));
+        rows.Add((I18n.T("Started"), LocalTime(S(st, "StartedAt"))));
+        if (status != "running") rows.Add((I18n.T("Finished"), LocalTime(S(st, "FinishedAt"))));
+        rows.Add((I18n.T("Restarts"), S(c, "RestartCount")));
+        var ports = new List<string>();
+        if (net.TryGetProperty("Ports", out var pts) && pts.ValueKind == JsonValueKind.Object)
             foreach (var p in pts.EnumerateObject())
             {
-                if (p.Value.ValueKind != JsonValueKind.Array) { puertos.Add($"{p.Name} (sin publicar)"); continue; }
+                if (p.Value.ValueKind != JsonValueKind.Array) { ports.Add(I18n.T("{0} (not published)", p.Name)); continue; }
                 foreach (var hp in p.Value.EnumerateArray().Select(x => S(x, "HostPort")).Distinct())
-                    puertos.Add($"{p.Name} → http://host.docker.internal:{hp}");
+                    ports.Add($"{p.Name} → http://host.docker.internal:{hp}");
             }
-        filas.Add(("Puertos", puertos.Count > 0 ? string.Join("\n", puertos) : "ninguno publicado"));
-        var montajes = c.TryGetProperty("Mounts", out var mt) && mt.ValueKind == JsonValueKind.Array
+        rows.Add((I18n.T("Ports"), ports.Count > 0 ? string.Join("\n", ports) : I18n.T("none published")));
+        var mounts = c.TryGetProperty("Mounts", out var mt) && mt.ValueKind == JsonValueKind.Array
             ? mt.EnumerateArray().Select(m => $"{S(m, "Type")}: {(S(m, "Name") is { Length: > 0 } n ? n : S(m, "Source"))} → {S(m, "Destination")}").ToList() : new List<string>();
-        filas.Add(("Montajes", montajes.Count > 0 ? string.Join("\n", montajes) : "ninguno"));
-        var redes = ns.TryGetProperty("Networks", out var nw) && nw.ValueKind == JsonValueKind.Object
+        rows.Add((I18n.T("Mounts"), mounts.Count > 0 ? string.Join("\n", mounts) : I18n.T("none")));
+        var networks = net.TryGetProperty("Networks", out var nw) && nw.ValueKind == JsonValueKind.Object
             ? nw.EnumerateObject().Select(n => $"{n.Name} ({S(n.Value, "IPAddress")})").ToList() : new List<string>();
-        filas.Add(("Redes", redes.Count > 0 ? string.Join(", ", redes) : "—"));
-        filas.Add(("ID", S(c, "Id") is { Length: >= 12 } id ? id[..12] : S(c, "Id")));
-        filas.Add(("Variables", "no se muestran (suelen llevar contraseñas)"));
-        return filas.Select(f => (f.Item1, Formato.Limpio(f.Item2))).ToList();
+        rows.Add((I18n.T("Networks"), networks.Count > 0 ? string.Join(", ", networks) : "—"));
+        rows.Add(("ID", S(c, "Id") is { Length: >= 12 } id ? id[..12] : S(c, "Id")));
+        rows.Add((I18n.T("Variables"), I18n.T("not shown (they often contain passwords)")));
+        return rows.Select(f => (f.Item1, Formatting.Clean(f.Item2))).ToList();
     }
 
-    // ---------------------------------------------------------------- teclado
+    // ---------------------------------------------------------------- keyboard
 
-    bool Teclas()
+    bool HandleKeys()
     {
-        bool cambio = false;
+        bool changed = false;
         while (Console.KeyAvailable)
         {
             var k = Console.ReadKey(true);
-            // Solo Ctrl+C: AltGr llega como Ctrl+Alt, y en algunos teclados AltGr+C escribe una letra.
+            // Only Ctrl+C: AltGr arrives as Ctrl+Alt, and on some keyboards AltGr+C types a letter.
             bool ctrlC = k.Key == ConsoleKey.C && (k.Modifiers & (ConsoleModifiers.Control | ConsoleModifiers.Alt)) == ConsoleModifiers.Control;
-            bool volver = k.Key is ConsoleKey.Escape or ConsoleKey.Backspace or ConsoleKey.LeftArrow || ctrlC || k.Key == ConsoleKey.Q;
-            cambio = true;
-            switch (_modo)
+            bool back = k.Key is ConsoleKey.Escape or ConsoleKey.Backspace or ConsoleKey.LeftArrow || ctrlC || k.Key == ConsoleKey.Q;
+            changed = true;
+            switch (_mode)
             {
-                case Modo.Menu:
-                    if (ctrlC) { PedirApagado(); break; }
+                case Mode.Menu:
+                    if (ctrlC) { AskToShutDown(); break; }
                     switch (k.Key)
                     {
-                        case ConsoleKey.UpArrow: Mover(-1); break;
-                        case ConsoleKey.DownArrow: Mover(1); break;
-                        case ConsoleKey.PageUp: Mover(-10); break;
-                        case ConsoleKey.PageDown: Mover(10); break;
-                        case ConsoleKey.Home: Mover(-10_000); break;
-                        case ConsoleKey.End: Mover(10_000); break;
-                        case ConsoleKey.Enter: case ConsoleKey.L: case ConsoleKey.RightArrow: AbrirLog(); break;
-                        case ConsoleKey.P: AbrirVista(Modo.Procesos, true); break;
-                        case ConsoleKey.R: AbrirVista(Modo.Consumo, true); break;
-                        case ConsoleKey.D: AbrirVista(Modo.Detalles, false); break;
-                        case ConsoleKey.A: _listaSucia = true; _ultimoEvento = DateTime.MinValue; Aviso("Actualizando la lista…"); break;
-                        case ConsoleKey.U when _versionNueva != null:
-                            Aviso(Actualizacion.Abrir() ? "Se abrió la actualización en otra ventana." : "No se encontró actualizar.ps1 en la carpeta de instalación.");
+                        case ConsoleKey.UpArrow: Move(-1); break;
+                        case ConsoleKey.DownArrow: Move(1); break;
+                        case ConsoleKey.PageUp: Move(-10); break;
+                        case ConsoleKey.PageDown: Move(10); break;
+                        case ConsoleKey.Home: Move(-10_000); break;
+                        case ConsoleKey.End: Move(10_000); break;
+                        case ConsoleKey.Enter: case ConsoleKey.L: case ConsoleKey.RightArrow: OpenLog(); break;
+                        case ConsoleKey.P: OpenView(Mode.Processes, true); break;
+                        case ConsoleKey.R: OpenView(Mode.Usage, true); break;
+                        case ConsoleKey.D: OpenView(Mode.Details, false); break;
+                        case ConsoleKey.A: _listDirty = true; _lastEvent = DateTime.MinValue; Notify(I18n.T("Refreshing the list…")); break;
+                        case ConsoleKey.U when _newVersion != null:
+                            Notify(UpdateCheck.OpenUpdater() ? I18n.T("The update opened in another window.") : I18n.T("update.ps1 was not found in the installation folder."));
                             break;
                     }
                     break;
-                case Modo.Log:
-                    if (volver) { Volver(); break; }
-                    int filas = Math.Max(3, Console.WindowHeight - 7);
-                    if (k.Key == ConsoleKey.UpArrow) _logDesp++;
-                    else if (k.Key == ConsoleKey.DownArrow) _logDesp = Math.Max(0, _logDesp - 1);
-                    else if (k.Key == ConsoleKey.PageUp) _logDesp += filas;
-                    else if (k.Key == ConsoleKey.PageDown) _logDesp = Math.Max(0, _logDesp - filas);
-                    else if (k.Key == ConsoleKey.Home) _logDesp = int.MaxValue / 2;
-                    else if (k.Key == ConsoleKey.End) _logDesp = 0;
+                case Mode.Log:
+                    if (back) { GoBack(); break; }
+                    int rows = Math.Max(3, Console.WindowHeight - 7);
+                    if (k.Key is ConsoleKey.UpArrow or ConsoleKey.DownArrow or ConsoleKey.PageUp or ConsoleKey.PageDown or ConsoleKey.End) _logGoToTop = false;
+                    if (k.Key == ConsoleKey.UpArrow) _logScroll++;
+                    else if (k.Key == ConsoleKey.DownArrow) _logScroll = Math.Max(0, _logScroll - 1);
+                    else if (k.Key == ConsoleKey.PageUp) _logScroll += rows;
+                    else if (k.Key == ConsoleKey.PageDown) _logScroll = Math.Max(0, _logScroll - rows);
+                    else if (k.Key == ConsoleKey.Home)
+                    {
+                        // To the very beginning: if the earlier part is still to be fetched, it is fetched and the view goes there when done.
+                        _logScroll = int.MaxValue / 2; _logGoToTop = true;
+                        if (_history == History.Failed) _history = History.NotLoaded;
+                    }
+                    else if (k.Key == ConsoleKey.End) _logScroll = 0;
                     break;
-                case Modo.Procesos: case Modo.Consumo: case Modo.Detalles:
-                    if (volver) { Volver(); break; }
-                    if (k.Key is ConsoleKey.Enter or ConsoleKey.A) _proximaVista = DateTime.MinValue;
+                case Mode.Processes: case Mode.Usage: case Mode.Details:
+                    if (back) { GoBack(); break; }
+                    if (k.Key is ConsoleKey.Enter or ConsoleKey.A) _nextView = DateTime.MinValue;
                     break;
-                case Modo.Confirmar:
-                    if (k.Key == ConsoleKey.S) Apagar("Ctrl+C en el panel (confirmado)");
-                    else if (k.Key == ConsoleKey.N || volver) { _modo = Modo.Menu; Aviso("Cancelado: la VM sigue encendida."); }
+                case Mode.Confirm:
+                    // S (yes in Spanish) and Y mean yes in any language, and so does the letter the hint shows.
+                    if (k.Key is ConsoleKey.S or ConsoleKey.Y || IsLetter(k, I18n.T("Y"))) ShutDown(I18n.T("Ctrl+C in the panel (confirmed)"));
+                    else if (k.Key == ConsoleKey.N || IsLetter(k, I18n.T("N")) || back) { _mode = Mode.Menu; Notify(I18n.T("Canceled: the VM is still running.")); }
                     break;
             }
         }
-        return cambio;
+        return changed;
     }
 
-    void Mover(int d)
+    /// <summary>Whether the key typed is this letter (a translated one, so it is compared as text).</summary>
+    static bool IsLetter(ConsoleKeyInfo k, string letter) => letter.Length == 1 && char.ToUpperInvariant(k.KeyChar) == char.ToUpperInvariant(letter[0]);
+
+    void Move(int d)
     {
-        if (_lista.Count == 0) return;
-        _sel = Math.Clamp(_sel + d, 0, _lista.Count - 1);
-        _selNombre = _lista[_sel].Nombre;
+        if (_containers.Count == 0) return;
+        _selected = Math.Clamp(_selected + d, 0, _containers.Count - 1);
+        _selectedName = _containers[_selected].Name;
     }
 
-    void Aviso(string m) { _mensaje = m; _mensajeHasta = Reloj.Ahora.AddSeconds(4); }
+    void Notify(string m) { _notice = m; _noticeUntil = Clock.Now.AddSeconds(4); }
 
-    void AbrirLog()
+    void OpenLog()
     {
-        if (_lista.Count == 0) return;
-        _actual = _lista[_sel];
-        _log.Clear(); _logDesp = 0; _logTermino = false;
-        _flujoLog?.Dispose();
-        _flujoLog = Docker.Seguir("logs", "-f", "--tail", "500", "--timestamps", _actual.Nombre);
-        _modo = Modo.Log;
+        if (_containers.Count == 0) return;
+        _current = _containers[_selected];
+        CloseLog();
+        _currentRemoved = false;
+        _log.Clear(); _logScroll = 0; _logEnded = false;
+        _history = History.NotLoaded; _logWantsMore = false; _logGoToTop = false;
+        _logStream = Docker.Follow("logs", "-f", "--tail", InitialTail.ToString(CultureInfo.InvariantCulture), "--timestamps", _current.Name);
+        _mode = Mode.Log;
     }
 
-    void AbrirVista(Modo m, bool requiereMarcha)
+    void CloseLog()
     {
-        if (_lista.Count == 0) return;
-        var c = _lista[_sel];
-        if (requiereMarcha && !c.EnMarcha) { Aviso($"{c.Nombre} no está en marcha."); return; }
-        _actual = c;
-        _datosVista = null; _errorVista = null; _histCpu.Clear();
-        _proximaVista = DateTime.MinValue;
-        _modo = m;
+        _logStream?.Dispose(); _logStream = null;
+        CloseHistory();
     }
 
-    void Volver()
+    void CloseHistory()
     {
-        _flujoLog?.Dispose(); _flujoLog = null;
-        _modo = Modo.Menu;
-        _actual = null;
+        _historyStream?.Dispose(); _historyStream = null;
+        _earlierLog.Clear(); _earlierLog.TrimExcess();
+        _earlierLogTruncated = false; _earlierLogShown = 0;
+        if (_history == History.Loading) _history = History.NotLoaded;
     }
 
-    void PedirApagado()
+    /// <summary>Separates the timestamp Docker puts in front of each line (--timestamps) from the text.</summary>
+    static (long Ns, string Text) SplitLine(string raw)
     {
-        // Si no se sabe qué hay en marcha (la lista aún no llegó o falló), también se pregunta.
-        if (_listaHora == null || _listaError != null || _lista.Any(c => c.EnMarcha)) _modo = Modo.Confirmar;
-        else Apagar("Ctrl+C en el panel");
+        var t = Formatting.StripAnsi(raw);
+        var m = LogTimestamp.Match(t);
+        if (!m.Success) return (0, t);
+        if (!DateTime.TryParseExact(m.Groups[1].Value, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var seconds)) return (0, t);
+        long fraction = m.Groups[2].Success ? long.Parse(m.Groups[2].Value.PadRight(9, '0'), CultureInfo.InvariantCulture) : 0;
+        return ((seconds - DateTime.UnixEpoch).Ticks * 100 + fraction, t[m.Length..]);
     }
 
-    void Apagar(string motivo)
+    static string DockerTimestamp(long ns) =>
+        DateTime.UnixEpoch.AddTicks(ns / 1_000_000_000 * TimeSpan.TicksPerSecond).ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture)
+        + "." + (ns % 1_000_000_000).ToString("D9", CultureInfo.InvariantCulture) + "Z";
+
+    /// <summary>Asks Docker for everything the container wrote before the first loaded line.</summary>
+    void RequestHistory()
     {
-        _modo = Modo.Apagando;
-        _apagandoDesde = Reloj.Ahora;
-        Cierre.Saliendo = true;
-        _flujoEventos?.Dispose(); _flujoEventos = null;
-        _flujoLog?.Dispose(); _flujoLog = null;
-        Registro.Escribir($"Apagado pedido: {motivo}.");
-        _tareaApagado = Task.Run(() =>
+        long first = _log.FirstOrDefault(l => l.Ns > 0).Ns;
+        if (first == 0) { _history = History.Complete; return; }   // without timestamps there is no "earlier" to ask for
+        CloseHistory();
+        _logBoundary = first;
+        try
         {
-            using var vmrun = Vm.PedirApagado();
-            var espera = Stopwatch.StartNew();
-            bool encendida = true;
-            // Hasta 150 s: si la VM está actualizando su sistema, su apagado espera a que termine (como mucho 2 min).
-            while (espera.Elapsed.TotalSeconds < 150 && (encendida = Vm.Encendida()))
+            _historyStream = Docker.Follow("logs", "--timestamps", "--until", DockerTimestamp(first), _current!.Name);
+            _history = History.Loading;
+        }
+        catch { _historyStream = null; _history = History.Failed; }
+        // The notice goes on a line above the first line: whoever is at the very top keeps it in view.
+        if (_logAtTop || _logGoToTop) _logScroll = int.MaxValue / 2;
+    }
+
+    void FinishHistory()
+    {
+        bool ok = _historyStream?.ExitCode == 0;
+        var older = ok ? SortByTimestamp(_earlierLog) : new();
+        bool truncated = _earlierLogTruncated;
+        CloseHistory();
+        if (!ok) { _history = History.Failed; if (_logAtTop || _logGoToTop) _logScroll = int.MaxValue / 2; return; }
+        // --until includes the line with that timestamp: what was already loaded is removed.
+        while (older.Count > 0 && older[^1].Ns > _logBoundary) older.RemoveAt(older.Count - 1);
+        foreach (var loaded in _log.TakeWhile(l => l.Ns == 0 || l.Ns == _logBoundary).Where(l => l.Ns == _logBoundary))
+        {
+            int i = older.FindLastIndex(v => v.Ns == _logBoundary && v.Err == loaded.Err && v.Text == loaded.Text);
+            if (i >= 0) older.RemoveAt(i);
+        }
+        _log.InsertRange(0, older);
+        if (_log.Count > MaxLog + 20_000) { _log.RemoveRange(0, _log.Count - MaxLog); truncated = true; }
+        _history = truncated ? History.Truncated : History.Complete;
+        if (_logGoToTop) _logScroll = int.MaxValue / 2;
+    }
+
+    /// <summary>Sorted by timestamp; a line without one stays behind the line that preceded it.</summary>
+    static List<(long Ns, bool Err, string Text)> SortByTimestamp(List<(long Ns, bool Err, string Text)> l)
+    {
+        var keys = new long[l.Count];
+        long previous = 0;
+        for (int i = 0; i < l.Count; i++) { if (l[i].Ns > 0) previous = l[i].Ns; keys[i] = previous; }
+        return Enumerable.Range(0, l.Count).OrderBy(i => keys[i]).Select(i => l[i]).ToList();
+    }
+
+    void OpenView(Mode m, bool needsRunning)
+    {
+        if (_containers.Count == 0) return;
+        var c = _containers[_selected];
+        if (needsRunning && !c.IsRunning) { Notify(I18n.T("{0} is not running.", c.Name)); return; }
+        _current = c;
+        _viewData = null; _viewError = null; _cpuHistory.Clear();
+        _nextView = DateTime.MinValue;
+        _mode = m;
+    }
+
+    void GoBack()
+    {
+        CloseLog();
+        _log.Clear(); _log.TrimExcess();
+        _mode = Mode.Menu;
+        _current = null;
+    }
+
+    void AskToShutDown()
+    {
+        // If it is not known what is running (the list has not arrived yet or failed), the panel asks too.
+        if (_listTime == null || _listError != null || _containers.Any(c => c.IsRunning)) _mode = Mode.Confirm;
+        else ShutDown(I18n.T("Ctrl+C in the panel"));
+    }
+
+    void ShutDown(string reason)
+    {
+        _mode = Mode.Stopping;
+        _stoppingSince = Clock.Now;
+        CloseHandler.Exiting = true;
+        _eventStream?.Dispose(); _eventStream = null;
+        CloseLog();
+        PanelLog.Write(I18n.T("Shutdown requested: {0}.", reason));
+        _shutdownTask = Task.Run(() =>
+        {
+            using var vmrun = Vm.RequestShutdown();
+            var wait = Stopwatch.StartNew();
+            bool running = true;
+            // Up to 150 s: if the VM is updating its system, its shutdown waits for that to finish (2 min at most).
+            while (wait.Elapsed.TotalSeconds < 150 && (running = Vm.IsRunning()))
             {
-                // Si vmrun ya terminó con error y la VM sigue ahí, no hay nada que esperar.
-                bool fallo = false;
-                try { fallo = vmrun != null && vmrun.HasExited && vmrun.ExitCode != 0; } catch { }
-                if (fallo && Vm.Encendida()) { Registro.Escribir("VMware no pudo apagar la VM; sigue encendida."); break; }
+                // If vmrun already ended with an error and the VM is still there, there is nothing to wait for.
+                bool failed = false;
+                try { failed = vmrun != null && vmrun.HasExited && vmrun.ExitCode != 0; } catch { }
+                if (failed && Vm.IsRunning()) { PanelLog.Write(I18n.T("VMware could not shut down the VM; it is still running.")); break; }
                 Thread.Sleep(500);
             }
-            if (encendida) { Vm.QuitarMarcaApagando(); if (espera.Elapsed.TotalSeconds >= 150) Registro.Escribir("La VM no se apagó en 150 s; sigue encendida."); }
-            else Registro.Escribir("VM apagada.");
-            return !encendida;
+            if (running) { Vm.DeleteStoppingMarker(); if (wait.Elapsed.TotalSeconds >= 150) PanelLog.Write(I18n.T("The VM did not shut down within 150 s; it is still running.")); }
+            else PanelLog.Write(I18n.T("VM shut down."));
+            return !running;
         });
     }
 
-    // ---------------------------------------------------------------- dibujo
+    // ---------------------------------------------------------------- drawing
 
-    void Dibujar()
+    void Draw()
     {
-        int ancho = Math.Max(60, Console.WindowWidth), alto = Math.Max(16, Console.WindowHeight);
-        if (ancho != _anchoPrevio || alto != _altoPrevio) { Console.Write("\x1b[2J"); _anchoPrevio = ancho; _altoPrevio = alto; }
-        var raiz = new Layout("raiz").SplitRows(
-            new Layout("cab").Size(3),
-            new Layout("cuerpo").Size(alto - 5),
-            new Layout("pie").Size(1));
-        raiz["cab"].Update(Cabecera());
-        raiz["cuerpo"].Update(Cuerpo(ancho, alto - 5));
-        raiz["pie"].Update(Pie());
+        int width = Math.Max(60, Console.WindowWidth), height = Math.Max(16, Console.WindowHeight);
+        if (width != _lastWidth || height != _lastHeight) { Console.Write("\x1b[2J"); _lastWidth = width; _lastHeight = height; }
+        var root = new Layout("root").SplitRows(
+            new Layout("header").Size(3),
+            new Layout("body").Size(height - 5),
+            new Layout("footer").Size(1));
+        root["header"].Update(HeaderBar());
+        root["body"].Update(Body(width, height - 5));
+        root["footer"].Update(Footer());
 
         var sw = new StringWriter();
-        var consola = AnsiConsole.Create(new AnsiConsoleSettings
+        var renderer = AnsiConsole.Create(new AnsiConsoleSettings
         {
             Ansi = AnsiSupport.Yes, ColorSystem = ColorSystemSupport.TrueColor,
             Out = new AnsiConsoleOutput(sw), Interactive = InteractionSupport.No,
         });
-        // Se deja libre la última columna: escribir hasta el borde hace que la consola borre el último carácter.
-        consola.Profile.Width = ancho - 1;
-        consola.Profile.Height = alto - 1;
-        consola.Profile.Capabilities.Unicode = true;
-        consola.Write(raiz);
-        var texto = sw.ToString().TrimEnd('\n', '\r').Replace("\r\n", "\n").Replace("\n", "\x1b[K\n");
-        Console.Write("\x1b[?25l\x1b[H" + texto + "\x1b[K\x1b[J");
+        // The last column is left free: writing up to the edge makes the console erase the last character.
+        renderer.Profile.Width = width - 1;
+        renderer.Profile.Height = height - 1;
+        renderer.Profile.Capabilities.Unicode = true;
+        renderer.Write(root);
+        var text = sw.ToString().TrimEnd('\n', '\r').Replace("\r\n", "\n").Replace("\n", "\x1b[K\n");
+        Console.Write("\x1b[?25l\x1b[H" + text + "\x1b[K\x1b[J");
     }
 
-    IRenderable Cabecera()
+    IRenderable HeaderBar()
     {
-        var t = DateTime.Now - _desde;
+        var t = DateTime.Now - _since;
         string ram = "";
-        try { if (_procVm != null) { _procVm.Refresh(); ram = $"  [#565f89]·[/]  RAM [bold]{_procVm.WorkingSet64 / 1073741824.0:N1} GB[/]"; } } catch { }
-        int enMarcha = _lista.Count(c => c.EnMarcha);
-        string estado = _modo switch
+        try { if (_vmProcess != null) { _vmProcess.Refresh(); ram = $"  [#565f89]·[/]  RAM [bold]{_vmProcess.WorkingSet64 / 1073741824.0:N1} GB[/]"; } } catch { }
+        int running = _containers.Count(c => c.IsRunning);
+        string state = _mode switch
         {
-            Modo.Apagando => "[bold #e0af68]● APAGANDO[/]",
-            Modo.Apagada => "[bold #737aa2]○ APAGADA[/]",
-            _ => "[bold #9ece6a]● ENCENDIDA[/]",
+            Mode.Stopping => $"[bold #e0af68]● {I18n.T("SHUTTING DOWN")}[/]",
+            Mode.Stopped => $"[bold #737aa2]○ {I18n.T("OFF")}[/]",
+            _ => $"[bold #9ece6a]● {I18n.T("ON")}[/]",
         };
-        string ocupado = _tareaLista != null && _modo is not (Modo.Apagando or Modo.Apagada) ? "  [#565f89]· actualizando…[/]" : "";
-        var linea = $"{estado}  [#565f89]·[/]  desde [bold]{_desde:HH:mm}[/]  [#565f89]·[/]  {(int)t.TotalHours} h {t.Minutes:00} min{ram}  [#565f89]·[/]  [bold]{enMarcha}[/] en marcha de {_lista.Count}{ocupado}{(_versionNueva != null ? $"  [#565f89]·[/]  [#e0af68]▲ versión {_versionNueva} disponible[/]" : "")}";
-        var color = _modo switch { Modo.Apagando => Tema.Ambar, Modo.Apagada => Tema.Tenue, _ => Tema.Verde };
-        return new Spectre.Console.Panel(new Markup(linea)) { Border = BoxBorder.Rounded, BorderStyle = new Style(color), Padding = new Padding(1, 0), Expand = true }
+        string busy = _listTask != null && _mode is not (Mode.Stopping or Mode.Stopped) ? $"  [#565f89]· {I18n.T("refreshing…")}[/]" : "";
+        var line = $"{state}  [#565f89]·[/]  {I18n.T("since")} [bold]{_since:HH:mm}[/]  [#565f89]·[/]  {(int)t.TotalHours} h {t.Minutes:00} min{ram}  [#565f89]·[/]  {I18n.T("{0} of {1} running", $"[bold]{running}[/]", _containers.Count)}{busy}{(_newVersion != null ? $"  [#565f89]·[/]  [#e0af68]▲ {I18n.T("version {0} available", _newVersion)}[/]" : "")}";
+        var color = _mode switch { Mode.Stopping => Theme.Amber, Mode.Stopped => Theme.Dim, _ => Theme.Green };
+        return new Spectre.Console.Panel(new Markup(line)) { Border = BoxBorder.Rounded, BorderStyle = new Style(color), Padding = new Padding(1, 0), Expand = true }
             .Header(" [bold #c0caf5]◆ docker-vm[/] ", Justify.Left);
     }
 
-    IRenderable Pie()
+    IRenderable Footer()
     {
-        string K(string k) => Formato.Tecla(k);
-        if (_mensaje != null && Reloj.Ahora < _mensajeHasta) return new Markup($" [#e0af68]{Markup.Escape(_mensaje)}[/]");
-        return _modo switch
+        string K(string k) => Formatting.KeyCap(k);
+        if (_notice != null && Clock.Now < _noticeUntil) return new Markup($" [#e0af68]{Markup.Escape(_notice)}[/]");
+        return _mode switch
         {
-            Modo.Menu => new Markup($" {K("↑↓")} elegir {K("Enter")} log {K("P")} procesos {K("R")} consumo {K("D")} detalles {K("A")} actualizar {(_versionNueva != null ? K("U") + " nueva versión " : "")} [bold #1a1b26 on #f7768e] Ctrl+C [/] apagar VM [#565f89](cerrar también apaga)[/]"),
-            Modo.Log => new Markup($" {K("Esc")} volver  {K("↑↓")} {K("RePág AvPág")} desplazar  {K("Inicio")} principio  {K("Fin")} en vivo   [#565f89]{(_logDesp > 0 ? "vista detenida, Fin para seguir en vivo" : "siguiendo en vivo")}[/]"),
-            Modo.Procesos or Modo.Consumo or Modo.Detalles => new Markup($" {K("Esc")} volver  {K("Enter")} actualizar   [#565f89]{(_modo == Modo.Detalles ? "" : "se actualiza solo")}[/]"),
-            Modo.Confirmar => new Markup($" {K("S")} sí, apagar   {K("N")} no"),
+            Mode.Menu => new Markup($" {K("↑↓")} {I18n.T("select")} {K(I18n.T("Enter"))} {I18n.T("log")} {K("P")} {I18n.T("processes")} {K("R")} {I18n.T("usage")} {K("D")} {I18n.T("details")} {K("A")} {I18n.T("refresh")} {(_newVersion != null ? K("U") + " " + I18n.T("new version") + " " : "")} [bold #1a1b26 on #f7768e] {I18n.T("Ctrl+C")} [/] {I18n.T("shut down VM")} [#565f89]{I18n.T("(closing also shuts it down)")}[/]"),
+            Mode.Log => new Markup($" {K(I18n.T("Esc"))} {I18n.T("back")}  {K("↑↓")} {K(I18n.T("PgUp PgDn"))} {I18n.T("scroll")}  {K(I18n.T("Home"))} {I18n.T("beginning")}  {K(I18n.T("End"))} {I18n.T("live")}   [#565f89]{(_logScroll > 0 ? I18n.T("view paused, End to follow live") : I18n.T("following live"))}[/]"),
+            Mode.Processes or Mode.Usage or Mode.Details => new Markup($" {K(I18n.T("Esc"))} {I18n.T("back")}  {K(I18n.T("Enter"))} {I18n.T("refresh")}   [#565f89]{(_mode == Mode.Details ? "" : I18n.T("refreshes automatically"))}[/]"),
+            Mode.Confirm => new Markup($" {K(I18n.T("Y"))} {I18n.T("yes, shut down")}   {K(I18n.T("N"))} {I18n.T("no")}"),
             _ => new Markup(""),
         };
     }
 
-    IRenderable Cuerpo(int ancho, int alto)
+    IRenderable Body(int width, int height)
     {
-        return _modo switch
+        return _mode switch
         {
-            Modo.Menu => Menu(ancho, alto),
-            Modo.Log => VistaLog(ancho, alto),
-            Modo.Procesos => VistaProcesos(),
-            Modo.Consumo => VistaConsumo(ancho),
-            Modo.Detalles => VistaDetalles(),
-            Modo.Confirmar => Confirmar(),
-            Modo.Apagando => Aviso("●  Apagando la VM de forma ordenada…",
-                $"{(Reloj.Ahora - _apagandoDesde).TotalSeconds:N0} s" + ((Reloj.Ahora - _apagandoDesde).TotalSeconds > 12 ? "\n\nSi la VM estaba actualizando su sistema, espera a que termine (hasta 2 minutos)." : ""), Tema.Ambar),
-            _ => Aviso("○  La VM está apagada", $"Esta ventana se cierra en {Math.Max(0, 10 - (int)(Reloj.Ahora - _apagadaDesde).TotalSeconds)} s", Tema.Tenue),
+            Mode.Menu => MenuView(width, height),
+            Mode.Log => LogView(width, height),
+            Mode.Processes => ProcessesView(),
+            Mode.Usage => UsageView(width),
+            Mode.Details => DetailsView(),
+            Mode.Confirm => ConfirmView(),
+            Mode.Stopping => Banner("●  " + I18n.T("Shutting down the VM cleanly…"),
+                $"{(Clock.Now - _stoppingSince).TotalSeconds:N0} s" + ((Clock.Now - _stoppingSince).TotalSeconds > 12 ? "\n\n" + I18n.T("If the VM was updating its system, it waits for that to finish (up to 2 minutes).") : ""), Theme.Amber),
+            _ => Banner("○  " + I18n.T("The VM is off"), I18n.T("This window closes in {0} s", Math.Max(0, 10 - (int)(Clock.Now - _stoppedSince).TotalSeconds)), Theme.Dim),
         };
     }
 
-    static IRenderable Aviso(string titulo, string detalle, Color color) =>
-        new Spectre.Console.Panel(Align.Center(new Markup($"\n[bold]{Markup.Escape(titulo)}[/]\n\n[#737aa2]{Markup.Escape(detalle)}[/]\n"), VerticalAlignment.Middle))
+    static IRenderable Banner(string title, string detail, Color color) =>
+        new Spectre.Console.Panel(Align.Center(new Markup($"\n[bold]{Markup.Escape(title)}[/]\n\n[#737aa2]{Markup.Escape(detail)}[/]\n"), VerticalAlignment.Middle))
         { Border = BoxBorder.Rounded, BorderStyle = new Style(color), Expand = true };
 
-    IRenderable Menu(int ancho, int alto)
+    IRenderable MenuView(int width, int height)
     {
-        // La lista ocupa lo que necesita (como mínimo 5 líneas) y la actividad se queda con el resto.
-        int altoTabla = Math.Clamp(Math.Max(1, _lista.Count) + 3, 5, Math.Max(5, alto - 6));
-        int altoEventos = alto - altoTabla;
-        var cuerpo = new Layout("menu").SplitRows(new Layout("tabla").Size(altoTabla), new Layout("eventos").Size(altoEventos));
+        // The list takes what it needs (at least 5 lines) and the activity gets the rest.
+        int tableHeight = Math.Clamp(Math.Max(1, _containers.Count) + 3, 5, Math.Max(5, height - 6));
+        int eventsHeight = height - tableHeight;
+        var body = new Layout("menu").SplitRows(new Layout("table").Size(tableHeight), new Layout("events").Size(eventsHeight));
 
-        int capacidad = Math.Max(1, altoTabla - 3);
-        int inicio = _lista.Count <= capacidad ? 0 : Math.Clamp(_sel - capacidad / 2, 0, _lista.Count - capacidad);
-        var visibles = _lista.Skip(inicio).Take(capacidad).Select(c => (C: c, E: Formato.Estado(c), P: Formato.Puertos(c.Puertos))).ToList();
+        int capacity = Math.Max(1, tableHeight - 3);
+        int start = _containers.Count <= capacity ? 0 : Math.Clamp(_selected - capacity / 2, 0, _containers.Count - capacity);
+        var visible = _containers.Skip(start).Take(capacity).Select(c => (C: c, S: Formatting.StateOf(c), P: Formatting.Ports(c.Ports))).ToList();
 
-        // Las filas se componen a mano (sin rejilla) para que la selección sea una barra de lado a lado.
-        int interior = Math.Max(40, ancho - 3);
-        int wEstado = Math.Clamp(visibles.Select(v => v.E.Estado.Length).DefaultIfEmpty(6).Max(), 6, 26);
-        int wTiempo = Math.Clamp(visibles.Select(v => v.E.Tiempo.Length).DefaultIfEmpty(6).Max(), 6, 16);
-        int wPuertos = Math.Clamp(visibles.Select(v => v.P.Length).DefaultIfEmpty(7).Max(), 7, 40);
-        int libre = interior - 16 - wEstado - wTiempo - wPuertos; // 4 de margen y marca, 3 entre columnas
-        int wNombre = Math.Clamp(visibles.Select(v => v.C.Nombre.Length).DefaultIfEmpty(6).Max(), 6, Math.Max(6, Math.Min(36, libre / 2)));
-        int wImagen = Math.Clamp(visibles.Select(v => v.C.Imagen.Length).DefaultIfEmpty(6).Max(), 6, Math.Max(6, Math.Min(44, libre - wNombre)));
-        int sobra = Math.Max(0, libre - wNombre - wImagen);
-        wNombre += Math.Min(sobra / 2, 12); wImagen += Math.Min(sobra / 2, 12);
-        int usado = 16 + wNombre + wImagen + wEstado + wTiempo + wPuertos;
+        // The rows are composed by hand (no grid) so that the selection is a bar from side to side.
+        int inner = Math.Max(40, width - 3);
+        int wState = Math.Clamp(visible.Select(v => v.S.State.Length).DefaultIfEmpty(6).Max(), 6, 26);
+        int wTime = Math.Clamp(visible.Select(v => v.S.Time.Length).DefaultIfEmpty(6).Max(), 6, 16);
+        int wPorts = Math.Clamp(visible.Select(v => v.P.Length).DefaultIfEmpty(7).Max(), 7, 40);
+        int free = inner - 16 - wState - wTime - wPorts; // 4 for margin and marker, 3 between columns
+        int wName = Math.Clamp(visible.Select(v => v.C.Name.Length).DefaultIfEmpty(6).Max(), 6, Math.Max(6, Math.Min(36, free / 2)));
+        int wImage = Math.Clamp(visible.Select(v => v.C.Image.Length).DefaultIfEmpty(6).Max(), 6, Math.Max(6, Math.Min(44, free - wName)));
+        int spare = Math.Max(0, free - wName - wImage);
+        wName += Math.Min(spare / 2, 12); wImage += Math.Min(spare / 2, 12);
+        int used = 16 + wName + wImage + wState + wTime + wPorts;
 
-        static string Celda(string t, int w) => Markup.Escape(Formato.Cortar(t, w).PadRight(w));
-        var filas = new List<string>
+        static string Cell(string t, int w) => Markup.Escape(Formatting.Truncate(t, w).PadRight(w));
+        var rows = new List<string>
         {
-            $"[#565f89]    {"NOMBRE".PadRight(wNombre)}   {"IMAGEN".PadRight(wImagen)}   {"ESTADO".PadRight(wEstado)}   {"TIEMPO".PadRight(wTiempo)}   PUERTOS[/]",
+            $"[#565f89]    {I18n.T("NAME").PadRight(wName)}   {I18n.T("IMAGE").PadRight(wImage)}   {I18n.T("STATUS").PadRight(wState)}   {I18n.T("TIME").PadRight(wTime)}   {I18n.T("PORTS")}[/]",
         };
-        if (_lista.Count == 0)
-            filas.Add("    " + (_listaError != null ? $"[#f7768e]{Markup.Escape(Formato.Cortar(_listaError, interior - 6))}[/]"
-                : _listaHora == null ? "[#737aa2]leyendo…[/]" : "[#737aa2]No hay contenedores. Los que se creen aparecerán aquí.[/]"));
-        for (int i = 0; i < visibles.Count; i++)
+        if (_containers.Count == 0)
+            rows.Add("    " + (_listError != null ? $"[#f7768e]{Markup.Escape(Formatting.Truncate(_listError, inner - 6))}[/]"
+                : _listTime == null ? $"[#737aa2]{I18n.T("reading…")}[/]" : $"[#737aa2]{I18n.T("No containers. New ones will show up here.")}[/]"));
+        for (int i = 0; i < visible.Count; i++)
         {
-            var (c, est, puertos) = visibles[i];
-            bool s = inicio + i == _sel;
-            string fila = $" {(s ? "[#7dcfff]►[/]" : " ")}  [{(c.EnMarcha ? "bold white" : "#a9b1d6")}]{Celda(c.Nombre, wNombre)}[/]   [#a9b1d6]{Celda(c.Imagen, wImagen)}[/]"
-                        + $"   [{est.Color}]{Celda(est.Estado, wEstado)}[/]   [#737aa2]{Celda(est.Tiempo, wTiempo)}[/]   [#7dcfff]{Celda(puertos, wPuertos)}[/]"
-                        + new string(' ', Math.Max(0, interior - usado));
-            filas.Add(s ? $"[on #283457]{fila}[/]" : fila);
+            var (c, info, ports) = visible[i];
+            bool selected = start + i == _selected;
+            string row = $" {(selected ? "[#7dcfff]►[/]" : " ")}  [{(c.IsRunning ? "bold white" : "#a9b1d6")}]{Cell(c.Name, wName)}[/]   [#a9b1d6]{Cell(c.Image, wImage)}[/]"
+                        + $"   [{info.Color}]{Cell(info.State, wState)}[/]   [#737aa2]{Cell(info.Time, wTime)}[/]   [#7dcfff]{Cell(ports, wPorts)}[/]"
+                        + new string(' ', Math.Max(0, inner - used));
+            rows.Add(selected ? $"[on #283457]{row}[/]" : row);
         }
-        string tituloLista = _lista.Count > capacidad
-            ? $" [bold #c0caf5]Contenedores[/] [#565f89]· {inicio + 1}-{inicio + visibles.Count} de {_lista.Count}[/] "
-            : $" [bold #c0caf5]Contenedores[/] [#565f89]· {_lista.Count}[/] ";
-        cuerpo["tabla"].Update(new Spectre.Console.Panel(new Markup(string.Join("\n", filas)) { Overflow = Overflow.Crop })
-        { Border = BoxBorder.Rounded, BorderStyle = new Style(Tema.Borde), Expand = true, Padding = new Padding(0, 0) }.Header(tituloLista));
+        string listTitle = _containers.Count > capacity
+            ? $" [bold #c0caf5]{I18n.T("Containers")}[/] [#565f89]· {I18n.T("{0}-{1} of {2}", start + 1, start + visible.Count, _containers.Count)}[/] "
+            : $" [bold #c0caf5]{I18n.T("Containers")}[/] [#565f89]· {_containers.Count}[/] ";
+        body["table"].Update(new Spectre.Console.Panel(new Markup(string.Join("\n", rows)) { Overflow = Overflow.Crop })
+        { Border = BoxBorder.Rounded, BorderStyle = new Style(Theme.Border), Expand = true, Padding = new Padding(0, 0) }.Header(listTitle));
 
-        var lineas = _eventos.Take(Math.Max(1, altoEventos - 2)).Select(e =>
-            new Markup($"[#565f89]{e.Hora:HH:mm:ss}[/]  [{e.Color}]{e.Icono}[/]  {Markup.Escape(Formato.Cortar(e.Texto, ancho - 20))}")).Cast<IRenderable>().ToList();
-        if (lineas.Count == 0) lineas.Add(new Markup("[#565f89]Sin actividad todavía. Aquí aparecerá lo que hagan los contenedores (arrancar, terminar, descargar imágenes…).[/]"));
-        cuerpo["eventos"].Update(new Spectre.Console.Panel(new Rows(lineas)) { Border = BoxBorder.Rounded, BorderStyle = new Style(Tema.Borde), Expand = true }.Header(" [bold #c0caf5]Actividad[/] "));
-        return cuerpo;
+        var lines = _events.Take(Math.Max(1, eventsHeight - 2)).Select(e =>
+            new Markup($"[#565f89]{e.Time:HH:mm:ss}[/]  [{e.Color}]{e.Icon}[/]  {Markup.Escape(Formatting.Truncate(e.Text, width - 20))}")).Cast<IRenderable>().ToList();
+        if (lines.Count == 0) lines.Add(new Markup($"[#565f89]{I18n.T("No activity yet. What the containers do (start, exit, pull images…) will show up here.")}[/]"));
+        body["events"].Update(new Spectre.Console.Panel(new Rows(lines)) { Border = BoxBorder.Rounded, BorderStyle = new Style(Theme.Border), Expand = true }.Header($" [bold #c0caf5]{I18n.T("Activity")}[/] "));
+        return body;
     }
 
-    IRenderable VistaLog(int ancho, int alto)
+    IRenderable LogView(int width, int height)
     {
-        var c = _actual!;
-        int filas = Math.Max(1, alto - 2);
-        int anchoTexto = Math.Max(20, ancho - 4 - 9);
-        int necesarias = filas + _logDesp;
-        var vis = new List<string>();
-        for (int i = _log.Count - 1; i >= 0 && vis.Count < necesarias; i--)
+        var c = _current!;
+        int rows = Math.Max(1, height - 2);
+        int textWidth = Math.Max(20, width - 4 - 9);
+
+        // Above the first line goes, when it applies, a line that says whether that is the beginning of the log.
+        string? banner = _history switch
         {
-            var (h, err, t) = _log[i];
-            var partes = new List<string>();
-            for (int p = 0; p < Math.Max(1, t.Length); p += anchoTexto) partes.Add(t.Length == 0 ? "" : t.Substring(p, Math.Min(anchoTexto, t.Length - p)));
-            for (int k = partes.Count - 1; k >= 0 && vis.Count < necesarias; k--)
+            History.Loading => $"[#e0af68]── {I18n.T("loading earlier lines… {0:N0} lines", _earlierLog.Count)} ──[/]",
+            History.Complete => $"[#565f89]── {I18n.T("beginning of the log")} ──[/]",
+            History.Truncated => $"[#e0af68]── {I18n.T("the log is longer: the last {0:N0} lines start here (for the rest, use docker logs)", _log.Count)} ──[/]",
+            History.Failed => $"[#f7768e]── {I18n.T("could not load the earlier lines; Home to retry")} ──[/]",
+            _ => null,
+        };
+
+        // It walks from the bottom up counting screen lines, and only composes the ones that fit in the window: with a
+        // log of hundreds of thousands of lines, composing them all on every repaint would be very slow.
+        List<string> Compose(int scroll, out bool reachedTop, out int total)
+        {
+            var v = new List<string>(rows);
+            int skip = scroll, i = _log.Count - 1;
+            total = 0;
+            for (; i >= 0 && v.Count < rows; i--)
             {
-                string pref = k == 0 && h.HasValue ? $"[#565f89]{h:HH:mm:ss}[/] " : "         ";
-                vis.Add(pref + (err ? "[#e0af68]" : "[#c0caf5]") + Markup.Escape(partes[k]) + "[/]");
+                var (ns, err, t) = _log[i];
+                int n = Math.Max(1, (t.Length + textWidth - 1) / textWidth);
+                total += n;
+                if (skip >= n) { skip -= n; continue; }
+                for (int k = n - 1 - skip; k >= 0 && v.Count < rows; k--)
+                {
+                    string part = t.Length == 0 ? "" : t.Substring(k * textWidth, Math.Min(textWidth, t.Length - k * textWidth));
+                    string prefix = k == 0 && ns > 0 ? $"[#565f89]{DateTime.UnixEpoch.AddTicks(ns / 100).ToLocalTime():HH:mm:ss}[/] " : "         ";
+                    v.Add(prefix + (err ? "[#e0af68]" : "[#c0caf5]") + Markup.Escape(part) + "[/]");
+                }
+                skip = 0;
             }
+            reachedTop = i < 0;
+            if (reachedTop && banner != null)
+            {
+                total++;
+                if (skip > 0) skip--; else if (v.Count < rows) v.Add(banner);
+            }
+            if (!reachedTop) total = int.MaxValue;   // the top was not reached: there are screen lines left uncounted
+            return v;
         }
-        if (vis.Count < necesarias) _logDesp = Math.Max(0, vis.Count - filas);
+
+        var vis = Compose(_logScroll, out bool atTop, out int lineCount);
+        if (atTop)
+        {
+            // The first loaded line is in view: if the user has scrolled up to here, the earlier part is fetched.
+            if (_logScroll > 0 && _history == History.NotLoaded) _logWantsMore = true;
+            int max = Math.Max(0, lineCount - rows);
+            if (_logScroll > max) { _logScroll = max; vis = Compose(_logScroll, out _, out _); }
+            _logAtTop = _logScroll > 0 && _logScroll >= max;
+        }
+        else _logAtTop = false;
         vis.Reverse();
-        var ventana = vis.Take(filas).ToList();
-        if (ventana.Count == 0) ventana.Add(_logTermino ? "[#737aa2]El contenedor no ha escrito nada.[/]" : "[#737aa2]Esperando líneas…[/]");
-        if (_logTermino && _logDesp == 0 && ventana.Count < filas) ventana.Add("[#565f89]── fin del log: el contenedor no está en marcha ──[/]");
-        var (estado, _, color) = Formato.Estado(c);
-        string vivo = _logTermino ? "[#737aa2]terminado[/]" : _logDesp > 0 ? "[#e0af68]detenido[/]" : "[#9ece6a]● en vivo[/]";
-        return new Spectre.Console.Panel(new Markup(string.Join("\n", ventana)))
-        { Border = BoxBorder.Rounded, BorderStyle = new Style(Tema.Cian), Expand = true, Padding = new Padding(1, 0) }
-            .Header($" [bold]Log[/] · [bold white]{Markup.Escape(c.Nombre)}[/] [#737aa2]({Markup.Escape(c.Imagen)})[/] · [{color}]{Markup.Escape(estado)}[/] · {vivo} ");
+        var window = vis;
+        if (_log.Count == 0 && window.Count == 0) window.Add(_logEnded ? $"[#737aa2]{I18n.T("The container has not written anything.")}[/]" : $"[#737aa2]{I18n.T("Waiting for lines…")}[/]");
+        if (_logEnded && _logScroll == 0 && window.Count < rows) window.Add($"[#565f89]── {I18n.T("end of the log: the container is not running")} ──[/]");
+        var (state, _, color) = Formatting.StateOf(c);
+        if (_currentRemoved) (state, color) = (I18n.T("removed"), "#737aa2");
+        string live = _logEnded ? $"[#737aa2]{I18n.T("ended")}[/]" : _logScroll > 0 ? $"[#e0af68]{I18n.T("view paused")}[/]" : $"[#9ece6a]● {I18n.T("live")}[/]";
+        return new Spectre.Console.Panel(new Markup(string.Join("\n", window)))
+        { Border = BoxBorder.Rounded, BorderStyle = new Style(Theme.Cyan), Expand = true, Padding = new Padding(1, 0) }
+            .Header($" [bold]{I18n.T("Log")}[/] · [bold white]{Markup.Escape(c.Name)}[/] [#737aa2]({Markup.Escape(c.Image)})[/] · [{color}]{Markup.Escape(state)}[/] · {live} ");
     }
 
-    IRenderable Cargando() => new Markup(_errorVista != null ? $"[#f7768e]{Markup.Escape(_errorVista)}[/]" : "[#737aa2]cargando…[/]");
+    IRenderable LoadingView() => new Markup(_viewError != null ? $"[#f7768e]{Markup.Escape(_viewError)}[/]" : $"[#737aa2]{I18n.T("loading…")}[/]");
 
-    IRenderable VistaProcesos()
+    IRenderable ProcessesView()
     {
-        var c = _actual!;
-        IRenderable contenido;
-        if (_datosVista is List<string[]> filas)
+        var c = _current!;
+        IRenderable content;
+        if (_viewData is List<string[]> rows)
         {
-            var t = new Table { Border = TableBorder.Simple, BorderStyle = new Style(Tema.Borde), Expand = true };
-            foreach (var h in new[] { "PID", "Usuario", "Tiempo", "% CPU", "RAM", "Comando" }) t.AddColumn(new TableColumn($"[#a9b1d6]{h}[/]").NoWrap());
-            foreach (var f in filas)
+            var t = new Table { Border = TableBorder.Simple, BorderStyle = new Style(Theme.Border), Expand = true };
+            foreach (var h in new[] { "PID", I18n.T("User"), I18n.T("Time"), "% CPU", "RAM", I18n.T("Command") }) t.AddColumn(new TableColumn($"[#a9b1d6]{h}[/]").NoWrap());
+            foreach (var f in rows)
             {
                 double rssKb = double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var r) ? r : 0;
                 string ram = rssKb >= 1048576 ? $"{rssKb / 1048576:N1} GB" : rssKb >= 1024 ? $"{rssKb / 1024:N0} MB" : $"{rssKb:N0} KB";
                 t.AddRow(new Markup($"[#a9b1d6]{f[0]}[/]"), new Markup(Markup.Escape(f[1])), new Markup($"[#a9b1d6]{Markup.Escape(f[2])}[/]"),
-                         new Markup($"[{(Formato.Porcentaje(f[3]) > 50 ? "#e0af68" : "white")}]{f[3]}[/]"), new Markup(ram), new Markup($"[#7dcfff]{Markup.Escape(f[5])}[/]"));
+                         new Markup($"[{(Formatting.Percent(f[3]) > 50 ? "#e0af68" : "white")}]{f[3]}[/]"), new Markup(ram), new Markup($"[#7dcfff]{Markup.Escape(f[5])}[/]"));
             }
-            contenido = new Rows(new Markup($"[#737aa2]{filas.Count} proceso(s) · actualizado {_horaVista:HH:mm:ss}[/]"), t);
+            content = new Rows(new Markup($"[#737aa2]{I18n.T("{0} process(es)", rows.Count)} · {I18n.T("updated {0:HH:mm:ss}", _viewTime)}[/]"), t);
         }
-        else contenido = Cargando();
-        return new Spectre.Console.Panel(contenido) { Border = BoxBorder.Rounded, BorderStyle = new Style(Tema.Morado), Expand = true, Padding = new Padding(1, 0) }
-            .Header($" [bold]Procesos[/] · [bold white]{Markup.Escape(c.Nombre)}[/] ");
+        else content = LoadingView();
+        return new Spectre.Console.Panel(content) { Border = BoxBorder.Rounded, BorderStyle = new Style(Theme.Purple), Expand = true, Padding = new Padding(1, 0) }
+            .Header($" [bold]{I18n.T("Processes")}[/] · [bold white]{Markup.Escape(c.Name)}[/] ");
     }
 
-    IRenderable VistaConsumo(int ancho)
+    IRenderable UsageView(int width)
     {
-        var c = _actual!;
-        IRenderable contenido;
-        if (_datosVista is Dictionary<string, string> s)
+        var c = _current!;
+        IRenderable content;
+        if (_viewData is Dictionary<string, string> s)
         {
-            int wb = Math.Clamp(ancho / 3, 20, 50);
-            double cpu = Formato.Porcentaje(s.GetValueOrDefault("CPUPerc", "0")), mem = Formato.Porcentaje(s.GetValueOrDefault("MemPerc", "0"));
+            int wb = Math.Clamp(width / 3, 20, 50);
+            double cpu = Formatting.Percent(s.GetValueOrDefault("CPUPerc", "0")), mem = Formatting.Percent(s.GetValueOrDefault("MemPerc", "0"));
             var g = new Grid().AddColumn(new GridColumn().NoWrap().PadRight(3)).AddColumn(new GridColumn().NoWrap().PadRight(2)).AddColumn(new GridColumn());
-            g.AddRow(new Markup("[bold]CPU[/]"), new Markup(Formato.Barra(cpu, wb, cpu > 80 ? "#f7768e" : "#9ece6a")), new Markup($"[bold]{cpu:N1} %[/]  [#565f89](100 % = un núcleo)[/]"));
-            g.AddRow(new Markup(""), new Markup($"[#9ece6a]{Formato.Grafico(_histCpu, wb)}[/]"), new Markup($"[#565f89]últimos {_histCpu.Count * 3} s[/]"));
+            g.AddRow(new Markup("[bold]CPU[/]"), new Markup(Formatting.Bar(cpu, wb, cpu > 80 ? "#f7768e" : "#9ece6a")), new Markup($"[bold]{cpu:N1} %[/]  [#565f89]{I18n.T("(100 % = one core)")}[/]"));
+            g.AddRow(new Markup(""), new Markup($"[#9ece6a]{Formatting.Sparkline(_cpuHistory, wb)}[/]"), new Markup($"[#565f89]{I18n.T("last {0} s", _cpuHistory.Count * 3)}[/]"));
             g.AddRow(new Markup(" "), new Markup(" "), new Markup(" "));
-            g.AddRow(new Markup("[bold]RAM[/]"), new Markup(Formato.Barra(mem, wb, mem > 80 ? "#f7768e" : "#7dcfff")), new Markup($"[bold]{Markup.Escape(s.GetValueOrDefault("MemUsage", ""))}[/]  [#565f89]({mem:N1} %)[/]"));
+            g.AddRow(new Markup("[bold]RAM[/]"), new Markup(Formatting.Bar(mem, wb, mem > 80 ? "#f7768e" : "#7dcfff")), new Markup($"[bold]{Markup.Escape(s.GetValueOrDefault("MemUsage", ""))}[/]  [#565f89]({mem:N1} %)[/]"));
             g.AddRow(new Markup(" "), new Markup(" "), new Markup(" "));
-            var red = s.GetValueOrDefault("NetIO", " / ").Split(" / ");
-            var disco = s.GetValueOrDefault("BlockIO", " / ").Split(" / ");
-            g.AddRow(new Markup("[bold]Red[/]"), new Markup($"↓ [bold]{Markup.Escape(red.ElementAtOrDefault(0) ?? "")}[/]   ↑ [bold]{Markup.Escape(red.ElementAtOrDefault(1) ?? "")}[/]"), new Markup("[#565f89]recibido / enviado[/]"));
-            g.AddRow(new Markup("[bold]Disco[/]"), new Markup($"lectura [bold]{Markup.Escape(disco.ElementAtOrDefault(0) ?? "")}[/]   escritura [bold]{Markup.Escape(disco.ElementAtOrDefault(1) ?? "")}[/]"), new Markup(""));
-            g.AddRow(new Markup("[bold]Procesos[/]"), new Markup($"[bold]{Markup.Escape(s.GetValueOrDefault("PIDs", ""))}[/]"), new Markup(""));
-            contenido = new Rows(new Markup($"[#737aa2]actualizado {_horaVista:HH:mm:ss}[/]\n"), g);
+            var net = s.GetValueOrDefault("NetIO", " / ").Split(" / ");
+            var disk = s.GetValueOrDefault("BlockIO", " / ").Split(" / ");
+            g.AddRow(new Markup($"[bold]{I18n.T("Network")}[/]"), new Markup($"↓ [bold]{Markup.Escape(net.ElementAtOrDefault(0) ?? "")}[/]   ↑ [bold]{Markup.Escape(net.ElementAtOrDefault(1) ?? "")}[/]"), new Markup($"[#565f89]{I18n.T("received / sent")}[/]"));
+            g.AddRow(new Markup($"[bold]{I18n.T("Disk")}[/]"), new Markup($"{I18n.T("read")} [bold]{Markup.Escape(disk.ElementAtOrDefault(0) ?? "")}[/]   {I18n.T("write")} [bold]{Markup.Escape(disk.ElementAtOrDefault(1) ?? "")}[/]"), new Markup(""));
+            g.AddRow(new Markup($"[bold]{I18n.T("Processes")}[/]"), new Markup($"[bold]{Markup.Escape(s.GetValueOrDefault("PIDs", ""))}[/]"), new Markup(""));
+            content = new Rows(new Markup($"[#737aa2]{I18n.T("updated {0:HH:mm:ss}", _viewTime)}[/]\n"), g);
         }
-        else contenido = Cargando();
-        return new Spectre.Console.Panel(contenido) { Border = BoxBorder.Rounded, BorderStyle = new Style(Tema.Verde), Expand = true, Padding = new Padding(2, 1) }
-            .Header($" [bold]Consumo[/] · [bold white]{Markup.Escape(c.Nombre)}[/] ");
+        else content = LoadingView();
+        return new Spectre.Console.Panel(content) { Border = BoxBorder.Rounded, BorderStyle = new Style(Theme.Green), Expand = true, Padding = new Padding(2, 1) }
+            .Header($" [bold]{I18n.T("Usage")}[/] · [bold white]{Markup.Escape(c.Name)}[/] ");
     }
 
-    IRenderable VistaDetalles()
+    IRenderable DetailsView()
     {
-        var c = _actual!;
-        IRenderable contenido;
-        if (_datosVista is List<(string, string)> filas)
+        var c = _current!;
+        IRenderable content;
+        if (_viewData is List<(string, string)> rows)
         {
             var g = new Grid().AddColumn(new GridColumn().NoWrap().PadRight(3)).AddColumn(new GridColumn());
-            foreach (var (k, v) in filas) g.AddRow(new Markup($"[#737aa2]{Markup.Escape(k)}[/]"), new Markup(k == "Variables" ? $"[#565f89]{Markup.Escape(v)}[/]" : $"[white]{Markup.Escape(v)}[/]"));
-            contenido = g;
+            foreach (var (k, v) in rows) g.AddRow(new Markup($"[#737aa2]{Markup.Escape(k)}[/]"), new Markup(k == I18n.T("Variables") ? $"[#565f89]{Markup.Escape(v)}[/]" : $"[white]{Markup.Escape(v)}[/]"));
+            content = g;
         }
-        else contenido = Cargando();
-        return new Spectre.Console.Panel(contenido) { Border = BoxBorder.Rounded, BorderStyle = new Style(Tema.Azul), Expand = true, Padding = new Padding(2, 1) }
-            .Header($" [bold]Detalles[/] · [bold white]{Markup.Escape(c.Nombre)}[/] ");
+        else content = LoadingView();
+        return new Spectre.Console.Panel(content) { Border = BoxBorder.Rounded, BorderStyle = new Style(Theme.Blue), Expand = true, Padding = new Padding(2, 1) }
+            .Header($" [bold]{I18n.T("Details")}[/] · [bold white]{Markup.Escape(c.Name)}[/] ");
     }
 
-    IRenderable Confirmar()
+    IRenderable ConfirmView()
     {
-        var enMarcha = _lista.Where(c => c.EnMarcha).Select(c => c.Nombre).ToList();
-        string detalle = _listaHora == null || _listaError != null
-            ? "[#e0af68]No se pudo leer la lista de contenedores:[/]\nno se sabe si hay alguno en marcha."
-            : $"Hay [bold #e0af68]{enMarcha.Count}[/] contenedor(es) en marcha:\n[#e0af68]{Markup.Escape(string.Join(", ", enMarcha))}[/]";
-        var txt = $"\n[bold]¿Apagar la VM de Docker?[/]\n\n{detalle}\n\n[#737aa2]Se detendrán.[/]\n\n{Formato.Tecla("S")} sí, apagar     {Formato.Tecla("N")} no\n";
+        var running = _containers.Where(c => c.IsRunning).Select(c => c.Name).ToList();
+        string detail = _listTime == null || _listError != null
+            ? $"[#e0af68]{I18n.T("Could not read the container list:")}[/]\n{I18n.T("it is not known whether any is running.")}"
+            : $"{I18n.T("{0} container(s) running:", $"[bold #e0af68]{running.Count}[/]")}\n[#e0af68]{Markup.Escape(string.Join(", ", running))}[/]";
+        var txt = $"\n[bold]{I18n.T("Shut down the Docker VM?")}[/]\n\n{detail}\n\n[#737aa2]{I18n.T("They will be stopped.")}[/]\n\n{Formatting.KeyCap(I18n.T("Y"))} {I18n.T("yes, shut down")}     {Formatting.KeyCap(I18n.T("N"))} {I18n.T("no")}\n";
         return new Spectre.Console.Panel(Align.Center(new Markup(txt).Justify(Justify.Center), VerticalAlignment.Middle))
-        { Border = BoxBorder.Rounded, BorderStyle = new Style(Tema.Rojo), Expand = true };
+        { Border = BoxBorder.Rounded, BorderStyle = new Style(Theme.Red), Expand = true };
     }
 }
 
-/// <summary>Colores de la interfaz: la paleta Tokyo Night, la misma que usa la ventana.</summary>
-static class Tema
+/// <summary>Colors of the interface: the Tokyo Night palette, the same one the window uses.</summary>
+static class Theme
 {
-    public static readonly Color Verde = new(0x9e, 0xce, 0x6a), Ambar = new(0xe0, 0xaf, 0x68), Rojo = new(0xf7, 0x76, 0x8e),
-        Azul = new(0x7a, 0xa2, 0xf7), Cian = new(0x7d, 0xcf, 0xff), Morado = new(0xbb, 0x9a, 0xf7),
-        Tenue = new(0x56, 0x5f, 0x89), Borde = new(0x41, 0x48, 0x68);
+    public static readonly Color Green = new(0x9e, 0xce, 0x6a), Amber = new(0xe0, 0xaf, 0x68), Red = new(0xf7, 0x76, 0x8e),
+        Blue = new(0x7a, 0xa2, 0xf7), Cyan = new(0x7d, 0xcf, 0xff), Purple = new(0xbb, 0x9a, 0xf7),
+        Dim = new(0x56, 0x5f, 0x89), Border = new(0x41, 0x48, 0x68);
 }
 
-/// <summary>Ajustes de la ventana de consola: secuencias VT, sin edición rápida y barra de título oscura.</summary>
-static class Ventana
+/// <summary>Settings of the console window: VT sequences, no quick edit, and a dark title bar.</summary>
+static class ConsoleWindow
 {
     [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
     [DllImport("kernel32.dll")] static extern bool GetConsoleMode(IntPtr h, out uint m);
     [DllImport("kernel32.dll")] static extern bool SetConsoleMode(IntPtr h, uint m);
     [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int val, int size);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadImage(IntPtr inst, string nombre, uint tipo, int cx, int cy, uint carga);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadImage(IntPtr inst, string name, uint type, int cx, int cy, uint load);
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
-    static string? _icono;
+    static string? _icon;
 
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
@@ -1346,16 +1572,17 @@ static class Ventana
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO i);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
-    static string _posicion = "";
+    static string _position = "";
 
-    static MONITORINFO Monitor(IntPtr m) { var i = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() }; GetMonitorInfo(m, ref i); return i; }
+    static MONITORINFO QueryMonitor(IntPtr m) { var i = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() }; GetMonitorInfo(m, ref i); return i; }
 
     /// <summary>
-    /// Dónde está la ventana, como "izq,arriba,der,abajo,maximizada", en las coordenadas de SetWindowPlacement.
-    /// A la vista se toma su sitio real (GetWindowPlacement no refleja una ventana acoplada a media pantalla, y
-    /// de una maximizada da el sitio anterior, que puede ser otro monitor); minimizada, el sitio al que volverá.
+    /// Where the window is, as "left,top,right,bottom,maximized", in SetWindowPlacement coordinates.
+    /// When it is in view its real place is taken (GetWindowPlacement does not reflect a window snapped to half the
+    /// screen, and for a maximized one it gives the previous place, which can be on another monitor); when minimized,
+    /// the place it will go back to.
     /// </summary>
-    static string? LeerPosicion(IntPtr w, out WINDOWPLACEMENT p)
+    static string? ReadPosition(IntPtr w, out WINDOWPLACEMENT p)
     {
         p = new WINDOWPLACEMENT { length = Marshal.SizeOf<WINDOWPLACEMENT>() };
         if (w == IntPtr.Zero || !GetWindowPlacement(w, ref p)) return null;
@@ -1368,8 +1595,8 @@ static class Ventana
             IntPtr mv = MonitorFromWindow(w, 2), mr = MonitorFromRect(ref r, 2);
             if (mv != mr && mv != IntPtr.Zero && mr != IntPtr.Zero)
             {
-                // Maximizada en un monitor distinto del de su tamaño normal: se lleva ese tamaño al monitor donde está.
-                RECT a = Monitor(mr).rcMonitor, b = Monitor(mv).rcMonitor;
+                // Maximized on a monitor other than the one of its normal size: that size is moved to the monitor where it is.
+                RECT a = QueryMonitor(mr).rcMonitor, b = QueryMonitor(mv).rcMonitor;
                 int dx = b.L - a.L, dy = b.T - a.T;
                 r = new RECT { L = r.L + dx, T = r.T + dy, R = r.R + dx, B = r.B + dy };
             }
@@ -1379,8 +1606,8 @@ static class Ventana
             max = false;
             if (GetWindowRect(w, out var real) && real.R - real.L >= 200)
             {
-                var m = Monitor(MonitorFromRect(ref real, 2));
-                int dx = m.rcWork.L - m.rcMonitor.L, dy = m.rcWork.T - m.rcMonitor.T; // de pantalla a área de trabajo
+                var m = QueryMonitor(MonitorFromRect(ref real, 2));
+                int dx = m.rcWork.L - m.rcMonitor.L, dy = m.rcWork.T - m.rcMonitor.T; // from screen to work area
                 r = new RECT { L = real.L - dx, T = real.T - dy, R = real.R - dx, B = real.B - dy };
             }
         }
@@ -1388,128 +1615,128 @@ static class Ventana
     }
 
     /// <summary>
-    /// Devuelve la ventana al sitio (y al monitor) donde estaba la última vez, sin sacarla de minimizada.
-    /// Si ese monitor ya no está conectado no hace nada: se queda donde Windows la ponga y la posición
-    /// guardada se conserva por si el monitor vuelve.
+    /// Puts the window back in the place (and on the monitor) where it was last time, without taking it out of
+    /// minimized. If that monitor is no longer connected it does nothing: the window stays where Windows puts it and the
+    /// saved position is kept in case the monitor comes back.
     /// </summary>
-    public static void RestaurarPosicion()
+    public static void RestorePosition()
     {
         var w = GetConsoleWindow();
         if (w == IntPtr.Zero) return;
-        var previo = IntPtr.Zero;
+        var previous = IntPtr.Zero;
         try
         {
-            previo = SetThreadDpiAwarenessContext((IntPtr)(-4)); // coordenadas reales en cualquier monitor
-            _posicion = LeerPosicion(w, out var p) ?? "";
-            if (!File.Exists(Cfg.Posicion)) return;
-            var n = File.ReadAllText(Cfg.Posicion).Split(',').Select(x => int.Parse(x.Trim())).ToArray();
+            previous = SetThreadDpiAwarenessContext((IntPtr)(-4)); // real coordinates on any monitor
+            _position = ReadPosition(w, out var p) ?? "";
+            if (!File.Exists(Config.WindowFile)) return;
+            var n = File.ReadAllText(Config.WindowFile).Split(',').Select(x => int.Parse(x.Trim())).ToArray();
             if (n.Length < 5 || n[2] - n[0] < 200 || n[3] - n[1] < 100) return;
-            // La barra de título tiene que caer en un monitor conectado.
-            var barra = new RECT { L = n[0] + 40, T = n[1], R = n[2] - 40, B = n[1] + 30 };
-            if (MonitorFromRect(ref barra, 0) == IntPtr.Zero) return;
-            bool minimizada = IsIconic(w) || p.showCmd is 2 or 6 or 7;
+            // The title bar has to land on a connected monitor.
+            var titleBar = new RECT { L = n[0] + 40, T = n[1], R = n[2] - 40, B = n[1] + 30 };
+            if (MonitorFromRect(ref titleBar, 0) == IntPtr.Zero) return;
+            bool minimized = IsIconic(w) || p.showCmd is 2 or 6 or 7;
             p.rc = new RECT { L = n[0], T = n[1], R = n[2], B = n[3] };
-            p.flags = minimizada && n[4] == 1 ? 2 : 0;               // al restaurarla, que vuelva maximizada
-            p.showCmd = minimizada ? 7 : 4;                           // sin activar en ningún caso (maximizar activaría)
-            if (SetWindowPlacement(w, ref p)) _posicion = string.Join(",", n.Take(5));
+            p.flags = minimized && n[4] == 1 ? 2 : 0;               // when restored, it comes back maximized
+            p.showCmd = minimized ? 7 : 4;                           // never activating it (maximizing would activate it)
+            if (SetWindowPlacement(w, ref p)) _position = string.Join(",", n.Take(5));
         }
         catch { }
-        finally { if (previo != IntPtr.Zero) SetThreadDpiAwarenessContext(previo); }
+        finally { if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous); }
     }
 
-    /// <summary>Guarda la posición de la ventana si ha cambiado (el usuario la movió, la cambió de tamaño o de monitor).</summary>
-    public static void GuardarPosicion()
+    /// <summary>Saves the window position if it changed (the user moved it, resized it or moved it to another monitor).</summary>
+    public static void SavePosition()
     {
-        var previo = IntPtr.Zero;
+        var previous = IntPtr.Zero;
         try
         {
-            previo = SetThreadDpiAwarenessContext((IntPtr)(-4));
+            previous = SetThreadDpiAwarenessContext((IntPtr)(-4));
             var w = GetConsoleWindow();
-            if (w == IntPtr.Zero || IsIconic(w)) return; // minimizada no se sabe más de lo ya guardado
-            var s = LeerPosicion(w, out _);
-            if (s == null || s == _posicion) return;
-            File.WriteAllText(Cfg.Posicion, s);
-            _posicion = s;
+            if (w == IntPtr.Zero || IsIconic(w)) return; // minimized, nothing is known beyond what is already saved
+            var s = ReadPosition(w, out _);
+            if (s == null || s == _position) return;
+            File.WriteAllText(Config.WindowFile, s);
+            _position = s;
         }
         catch { }
-        finally { if (previo != IntPtr.Zero) SetThreadDpiAwarenessContext(previo); }
+        finally { if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous); }
     }
 
-    /// <summary>Pone en la ventana y en la barra de tareas la ballena con el punto de estado: encendida, apagando o apagada.</summary>
-    public static void Icono(string estado)
+    /// <summary>Puts the whale with the state dot on the window and on the taskbar: running, stopping or stopped.</summary>
+    public static void SetIcon(string state)
     {
-        if (_icono == estado) return;
-        _icono = estado;
+        if (_icon == state) return;
+        _icon = state;
         try
         {
             var w = GetConsoleWindow();
-            // Iconos propios del usuario, si los puso en %LOCALAPPDATA%\docker-vm\iconos; si no, los del programa.
-            string nombre = $"docker-vm-{estado}.ico";
+            // The user's own icons, if they put them in %LOCALAPPDATA%\docker-vm\icons; otherwise the program's.
+            string name = $"docker-vm-{state}.ico";
             if (w == IntPtr.Zero) return;
             uint dpi = 96;
             try { dpi = Math.Max(96, GetDpiForWindow(w)); } catch { }
-            int chico = (int)(16 * dpi / 96), grande = (int)(32 * dpi / 96);
-            IntPtr hChico = IntPtr.Zero, hGrande = IntPtr.Zero;
-            // Primero el del usuario; si no existe o no se puede cargar, el del programa.
-            foreach (var ruta in new[] { System.IO.Path.Combine(Cfg.Carpeta, "iconos", nombre), System.IO.Path.Combine(AppContext.BaseDirectory, "iconos", nombre) })
+            int small = (int)(16 * dpi / 96), big = (int)(32 * dpi / 96);
+            IntPtr hSmall = IntPtr.Zero, hBig = IntPtr.Zero;
+            // The user's first; if it does not exist or cannot be loaded, the program's.
+            foreach (var path in new[] { System.IO.Path.Combine(Config.DataFolder, "icons", name), System.IO.Path.Combine(AppContext.BaseDirectory, "icons", name) })
             {
-                if (!System.IO.File.Exists(ruta)) continue;
-                hChico = LoadImage(IntPtr.Zero, ruta, 1, chico, chico, 0x10);    // IMAGE_ICON, LR_LOADFROMFILE
-                hGrande = LoadImage(IntPtr.Zero, ruta, 1, grande, grande, 0x10);
-                if (hChico != IntPtr.Zero && hGrande != IntPtr.Zero) break;
+                if (!System.IO.File.Exists(path)) continue;
+                hSmall = LoadImage(IntPtr.Zero, path, 1, small, small, 0x10);    // IMAGE_ICON, LR_LOADFROMFILE
+                hBig = LoadImage(IntPtr.Zero, path, 1, big, big, 0x10);
+                if (hSmall != IntPtr.Zero && hBig != IntPtr.Zero) break;
             }
-            if (hChico != IntPtr.Zero) SendMessage(w, 0x80, IntPtr.Zero, hChico);   // WM_SETICON, ICON_SMALL
-            if (hGrande != IntPtr.Zero) SendMessage(w, 0x80, (IntPtr)1, hGrande);   // ICON_BIG: el de la barra de tareas
+            if (hSmall != IntPtr.Zero) SendMessage(w, 0x80, IntPtr.Zero, hSmall);   // WM_SETICON, ICON_SMALL
+            if (hBig != IntPtr.Zero) SendMessage(w, 0x80, (IntPtr)1, hBig);   // ICON_BIG: the one on the taskbar
         }
         catch { }
     }
 
-    public static void Preparar()
+    public static void Setup()
     {
-        RestaurarPosicion();
+        RestorePosition();
         try
         {
-            var salida = GetStdHandle(-11);
-            if (GetConsoleMode(salida, out var m)) SetConsoleMode(salida, m | 0x0004 | 0x0001); // VT + salida procesada
-            var entrada = GetStdHandle(-10);
-            if (GetConsoleMode(entrada, out var e)) SetConsoleMode(entrada, (e | 0x0080) & ~0x0040u); // extendido, sin edición rápida
+            var output = GetStdHandle(-11);
+            if (GetConsoleMode(output, out var m)) SetConsoleMode(output, m | 0x0004 | 0x0001); // VT + processed output
+            var input = GetStdHandle(-10);
+            if (GetConsoleMode(input, out var e)) SetConsoleMode(input, (e | 0x0080) & ~0x0040u); // extended flags, no quick edit
             var w = GetConsoleWindow();
-            int oscuro = 1;
-            if (w != IntPtr.Zero) DwmSetWindowAttribute(w, 20, ref oscuro, 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
-            Icono("encendida");
+            int dark = 1;
+            if (w != IntPtr.Zero) DwmSetWindowAttribute(w, 20, ref dark, 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
+            SetIcon("running");
         }
         catch { }
     }
 }
 
-static class Programa
+static class Program
 {
     static int Main()
     {
-        if (Cfg.Error != null)
+        if (Config.Error != null)
         {
-            Console.WriteLine("Panel de docker-vm: " + Cfg.Error);
-            Console.WriteLine("Pulsa una tecla para cerrar.");
+            Console.WriteLine(I18n.T("docker-vm panel: {0}", Config.Error));
+            Console.WriteLine(I18n.T("Press a key to close."));
             try { Console.ReadKey(true); } catch { }
             return 1;
         }
-        using var mutex = new Mutex(true, Cfg.Mutex, out bool creado);
-        if (!creado) return 0;
-        Ventana.Preparar();
-        Cierre.Instalar();
-        FinDeSesion.Instalar();
-        try { new Panel().Ejecutar(); Ventana.GuardarPosicion(); }
+        using var mutex = new Mutex(true, Config.MutexName, out bool created);
+        if (!created) return 0;
+        ConsoleWindow.Setup();
+        CloseHandler.Install();
+        SessionEnd.Install();
+        try { new Dashboard().Run(); ConsoleWindow.SavePosition(); }
         catch (Exception e)
         {
-            Registro.Escribir("Error del panel: " + e);
+            PanelLog.Write(I18n.T("Panel error: {0}", e));
             Console.Write("\x1b[?25h\x1b[?1049l");
-            Console.WriteLine("El panel falló: " + e.Message);
-            Console.WriteLine("La VM sigue encendida. Detalle en " + Cfg.Log);
-            Console.WriteLine("Para apagarla, cierra esta ventana con la X.");
-            Console.WriteLine("Si pulsas una tecla, el panel se cierra y la VM sigue encendida; volverá a abrirse con el siguiente comando docker.");
+            Console.WriteLine(I18n.T("The panel failed: {0}", e.Message));
+            Console.WriteLine(I18n.T("The VM is still running. Details in {0}", Config.LogFile));
+            Console.WriteLine(I18n.T("To shut it down, close this window with the X."));
+            Console.WriteLine(I18n.T("If you press a key, the panel closes and the VM keeps running; it will open again with the next docker command."));
             try { Console.ReadKey(true); } catch { }
         }
-        finally { Hijos.CerrarTodos(); }
+        finally { ChildProcesses.KillAll(); }
         return 0;
     }
 }

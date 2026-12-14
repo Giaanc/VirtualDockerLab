@@ -1,4 +1,4 @@
-# Compilados
+# Build output
 /bin/
 /panel/app/
 /panel/bin/
@@ -6,22 +6,22 @@
 *.exe
 *.pdb
 
-# Datos y descargas locales
-/descargas/
+# Local data and downloads
+/downloads/
 *.ova
 *.vmdk
 config.json
 *.log
 
-# Editores
+# Editors
 .vs/
 .vscode/
 *.user
 
-# Vistas previas que genera crear-iconos.ps1
-/panel/iconos/vista-previa*.png
+# Previews written by make-icons.ps1
+/panel/icons/preview*.png
 
-# Por si alguien crea la VM o guarda claves dentro de la carpeta del repositorio
+# In case someone creates the VM or keeps keys inside the repository folder
 *.vmx
 *.vmxf
 *.vmsd
