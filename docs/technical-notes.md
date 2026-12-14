@@ -1,0 +1,131 @@
+# vmdock technical notes
+
+What you cannot see by reading the code: why each piece is built the way it is, and what was measured to decide it. If you are going to change something, read the section that covers it first.
+
+[Versión en español](notas-tecnicas.md)
+
+## Pieces
+
+| Piece | What it does |
+|---|---|
+| `cloud-init/` | Templates the VM uses to configure itself on first boot: user `dvm` (SSH key only), Docker Engine from the official repository, `dnsmasq` and the announce service. |
+| `scripts/crear-vm.ps1` | Downloads the Ubuntu image, imports it with `ovftool`, adjusts the `.vmx` and waits for cloud-init to finish. |
+| `scripts/configurar-windows.ps1` | SSH aliases, Docker context, scheduled task and the look of the panel's console. |
+| `scripts/docker-vm.ps1` | `encender`, `apagar`, `estado` (start, stop, status). SSH runs it before every connection to power the VM on if needed. |
+| `scripts/compilar.ps1`, `scripts/comun.ps1`, `scripts/hosts-docker.ps1`, `scripts/instalar-cliente-docker.ps1` | Build, shared functions, the Windows `hosts` file and the Docker client without Docker Desktop. |
+| `instalar.ps1`, `desinstalar.ps1`, `actualizar.ps1`, `migrar-ubuntu.ps1` | What you run by hand: install, remove, fetch a new version of the project and move the VM to another Ubuntu LTS. |
+| `pruebas/` | Tests for the code that modifies the user's own files (`~/.ssh/config`, `~/.docker/config.json`, `hosts`). They only use temporary files. |
+| `lanzador/iniciar-minimizado.cs` | Opens the panel minimized without taking focus. |
+| `panel/` | The panel: a C# console application built with Spectre.Console. |
+
+Per-machine data lives in `%LOCALAPPDATA%\docker-vm\`: `config.json` (paths to `vmrun.exe` and the `.vmx`, IP), `panel.log`, `panel-ventana.txt` (window position) and `ventana-lanzada.txt` (a marker so the panel is not requested twice in a row).
+
+## How `docker` reaches the VM
+
+The Docker context `docker-vm` points to `ssh://docker-vm`. Every `docker` command opens an SSH connection and, before connecting, SSH evaluates this line of `~/.ssh/config`:
+
+```
+Match originalhost docker-vm !exec "powershell ... -EncodedCommand <base64>"
+    ProxyCommand powershell ... -Command exit 1
+```
+
+The command calls `powershell.exe` by its full path (with a bare `powershell`, `cmd.exe` would first run a `powershell.cmd` sitting in the folder `docker` is used from) and runs `docker-vm.ps1 encender`: if the VM answers, it returns in about 0.2 s; if it is off, it starts it with `vmrun start ... nogui` and waits for port 22.
+
+- **Why it is encoded.** The Windows SSH client runs `exec` through `cmd.exe` and the one shipped with Git for Windows through `sh`. There is no way to quote a path with spaces that works for both (four variants were tried). `-EncodedCommand` is a single word with no quotes. `-OutputFormat Text` and `$ProgressPreference = 'SilentlyContinue'` keep PowerShell from writing `#< CLIXML` to the error output of every command.
+- **Why it is negated (`!exec`).** If the script does not power the VM on (it could not, Windows is ending the session, a migration is running), SSH would still try to connect to a VM that is off, and `docker` passes `ConnectTimeout=30` and retries: 66 s measured before the error shows. With the condition negated, the block only applies when the command fails, and its `ProxyCommand` cuts the connection on the spot: `docker` reports in about 2 s, with the script's message. When the command succeeds the block does not apply and the connection is the normal one.
+- **`Match all` at the end of the block.** A `Match` line opens a condition that lasts until the next `Host` or `Match`; without closing it, any general options the user had right after would only apply to `docker-vm`.
+- **Two aliases.** `docker-vm-panel` is identical but does not go through `Match`: the panel uses it, and the panel only exists while the VM is on. It saves about 0.35 s per query.
+
+## The one-minute wait at startup (ARP)
+
+Symptom: some power-ons took 57–71 s instead of about 13 s, although the VM itself booted in 10 s.
+
+Cause, measured: if Windows fails to resolve the VM's address through ARP (because it is still booting), **it does not try again until about 60 s later**, even while packets keep being sent to it. Probing a free address on the same network, the neighbor entry stays about 63 s in the `Incomplete` state before retrying. On a loaded machine the VM boots 2–3 s slower and loses that race.
+
+What does **not** work: retrying the connection, or calling `SendARP` (it also just waits).
+
+Fix: the VM announces itself. `docker-vm-anunciar.service` pings the Windows address a few times as soon as the network is up; to do so the VM sends an ARP request for Windows, and from that request Windows learns the VM's address. The same test before and after: 65.6 s → 13.8 s.
+
+The service only acts at boot. If the VM's network link drops while it is running (for example when a VPN connects and resets VMware's adapters), the one-minute wait can happen again.
+
+## The panel opens without taking focus
+
+Requirement: opening it must not pull anyone out of a full-screen game.
+
+- **Scheduled task.** The panel cannot be a child of the process that powered the VM on (some `docker` command), because it would die with it. `docker-vm.ps1` runs the task `docker-vm - ventana indicadora`, which starts the panel in the user's session.
+- **Own launcher.** `CreateProcess` with `SW_SHOWMINNOACTIVE` makes the console start minimized, without the flash of creating it and minimizing it afterwards.
+- **The launcher must stay alive for about 3 s** (`/devolver-foco:3000`). If it exits at once, the new console ends up with keyboard focus even though it is minimized and invisible: whatever you type goes to the panel. Measured four times, alternating: 1.4 s of stolen focus when it exits at once, no focus change when it stays alive. During those seconds it also watches: if the new console did end up with focus while minimized, it hands it back to the previous window. In the measurements that hand-back was never needed.
+- **Classic console (`conhost`), not Windows Terminal.** Terminal ignores the request to start minimized and, since all its windows share one process, it takes focus.
+- **One request only.** `docker` sometimes opens two SSH connections almost at once; a timestamp keeps the panel from being requested twice within 5 s, and the panel uses a mutex so it never runs twice.
+
+## Console appearance
+
+`conhost` reads its settings from `HKCU\Console\<initial title>`; the launcher sets that title with `/titulo:docker-vm`.
+
+- **Consolas, not Cascadia.** In the classic console, Cascadia Mono leaves box-drawing lines dashed at any size; Consolas joins them.
+- **Symbols.** With Consolas, a symbol the font lacks is drawn as an empty box when it sits alone in its own colour run (it happened with `❯`, `▶` and `↻`). The panel only uses symbols Consolas has or that draw correctly even on their own: `► » ● ○ ◆ ■ ✚ ✖ ♥ ‖ → ↑ ↓` and the blocks `█ ▁▂▃▄▅▆▇` used for bars.
+- **Last column left free.** Writing up to the right edge and then clearing the rest of the line eats the last character; the panel draws one column short.
+
+## Closing the window shuts the VM down
+
+The panel registers a console control handler. When the window is closed, the user logs off or Windows shuts down, it requests `vmrun stop ... soft` and waits 2.5 s, within the roughly 5 s Windows allows before ending the process; the shutdown carries on inside VMware. `Ctrl+C` is read as an ordinary key: in the menu it shuts down (asking first if containers are running) and in the other views it goes back.
+
+The `.vmx` carries `powerType.powerOff = "soft"` so that powering off from VMware is orderly as well.
+
+### Shutting Windows down or logging off
+
+The console handler is no use here: Windows does not deliver `CTRL_LOGOFF_EVENT` or `CTRL_SHUTDOWN_EVENT` to a console program that loads `user32.dll`, and the panel does (icon, window position). So it creates a window of its own, top-level and never visible, that receives `WM_QUERYENDSESSION` and `WM_ENDSESSION`.
+
+- `WM_QUERYENDSESSION` only asks, and the user can still cancel: the panel shuts nothing down, it just records the reason for the wait with `ShutdownBlockReasonCreate`.
+- `WM_ENDSESSION` with the session really ending: it requests the shutdown and does not return until the VM is off (up to 150 s), which is what makes Windows wait. If it arrives with the session end cancelled, it only removes the reason.
+- If the one asking is an installer that wants to close programs (`ENDSESSION_CLOSEAPP`, the Restart Manager), the VM is left alone.
+- When the session ends it leaves the marker `fin-de-sesion.txt`: for 2 minutes `docker-vm.ps1` refuses to power the VM on, so that a program that keeps calling `docker` does not revive it on the way out.
+
+Tested by sending those messages to the window: cancelled, the VM stays on; installer, it stays on; real end, off in 1.2 s and a later `docker ps` does not power it back on. Not tested with a real Windows shutdown.
+
+### The panel must not be wrong about whether the VM is on
+
+- It only considers the VM off if `vmrun list` answered correctly twice in a row without listing it. If `vmrun` fails or does not answer, the VM is assumed to be on: one panel too many is better than a running VM with no panel.
+- After requesting a shutdown it checks that the VM really went off; if not (up to 150 s), it returns to the menu and says so.
+- While it shows "off" it keeps looking: if someone powers the VM on again in those seconds, the panel does not close.
+- The `.vmx` path is compared case-insensitively and with non-ASCII runs collapsed, because `vmrun` does not write in the console's encoding.
+
+### Using `docker` right after closing the panel
+
+When a shutdown is requested, the marker `apagando.txt` is written. If `docker-vm.ps1 encender` finds it fresh, it does not trust that the VM still answers: it waits until VMware reports it off and powers it on again. Measured: `docker ps` immediately after closing the panel answers in about 15 s, with the VM and the panel back up.
+
+## Window position
+
+It is saved when the window is moved and when it is closed, and restored on start without leaving the minimized state (`SetWindowPlacement`). While visible, the window's real position is used, because `GetWindowPlacement` does not reflect a window snapped to half the screen and, for a maximized one, returns the previous position. If the saved monitor is not connected nothing is restored, and the position is kept in case it comes back.
+
+## Network and names
+
+- VMware's NAT network (VMnet8) uses a different subnet on every installation. The installer derives it from the Windows address on that adapter (`.1`); the gateway is `.2` and the VM uses `.10` by default, outside the range VMware hands out over DHCP (from `.128`).
+- Inside the VM, Docker uses `10.209.0.0/24` and `10.210.0.0/16`, away from `172.16.0.0/12`, where company networks and VPNs usually live.
+- `host.docker.internal` inside containers is resolved by `dnsmasq` in the VM. A single DNS server in `daemon.json`: with two, Alpine (musl) images query both and the name fails intermittently.
+
+## Installer pitfalls found while testing
+
+- `vmrun upgradevm` finishes the upgrade in a couple of seconds but sometimes never returns (seen on Workstation 26). `crear-vm.ps1` waits for the hardware version in the `.vmx` to change and then closes `vmrun`.
+- In Windows PowerShell 5.1 with `$ErrorActionPreference = 'Stop'`, redirecting a native program's error output (`2>&1` or `2>$null`) turns anything it writes there into a terminating error. External programs are called through `Invoke-Nativo` in `scripts/comun.ps1`.
+- Passing an empty string to `ssh-keygen -N` is lost or becomes literal quotes depending on the PowerShell version; the key is created through `Start-Process` with the whole argument line.
+
+## Versions and updates
+
+- **Ubuntu.** `crear-vm.ps1` queries `https://changelogs.ubuntu.com/meta-release-lts`, Canonical's list of LTS releases, and picks the latest supported one; `-Ubuntu` pins another. The Docker repository line uses the codename the system itself reports (`VERSION_CODENAME`), so the cloud-init template does not depend on the release.
+- **The VM's system.** `docker-vm-actualizar` (a systemd timer, 3 minutes after boot, at most every `DIAS` days). It is a `simple` service with an `ExecStop` that waits for its process, so shutting the VM down does not cut a package installation in half. During the run the Docker packages are held with `apt-mark hold`, because updating them restarts the engine and would cut a build or freshly started containers short; a marker lets the hold be undone if the run is interrupted.
+- **Docker.** At the end of that run the new Docker version, if there is one, is downloaded and the marker `docker-pendiente` is left. On the next boot, `docker-vm-actualizar-docker.service` installs it before `sockets.target`: SSH and Docker are socket-activated, so until it finishes nobody can be using Docker, and Windows, which is waiting for port 22, just waits a little longer. Measured by downgrading Docker from 29.10.2 to 29.10.1 in test VMs: 14.2 s to SSH against 9.2 s for a normal boot on Ubuntu 24.04, and 14.0 s against 11.6 s on 26.04; containers with a restart policy start only once, already on the new version. Three things were needed to install that early in the boot:
+  - A temporary `policy-rc.d`, so the installation does not try to start services: Docker starts afterwards, in its normal order.
+  - Removing from apt everything that goes through the system bus (D-Bus): the PackageKit notification in `DPkg::Post-Invoke` and the shutdown and sleep inhibitors (`DPkg::Inhibit-Shutdown`, plus `DPkg::Inhibit-Sleep` in apt 3). The bus waits for `basic.target`, which waits for this service, so those calls never returned and the service ran out of time. `DBUS_SYSTEM_BUS_ADDRESS` is also pointed at an address that does not exist, so that a new call added by a future version fails at once instead of waiting.
+  - Announcing the VM to Windows from the script itself, because the announce service also waits for `basic.target`.
+
+  There is a single attempt per download: if the installation fails (tested by emptying the package cache: a 12.5 s boot), Docker starts with the version it had and the next run prepares it again. The service has a 75 s limit and an `ExecStopPost` that removes the `policy-rc.d` no matter what; with the installation hung on purpose, the VM was reachable after 85 s, within the 90 s Windows waits. `docker-vm-actualizar ahora` updates everything on the spot.
+- **This project.** The `VERSION` file is what gets compared. The panel reads it from `raw.githubusercontent.com` at most once a day (it caches the result in `actualizacion.json`) and only notifies. `actualizar.ps1` uses `git merge --ff-only`, so it never overwrites local changes, and it ends the panel process without going through its normal close so the VM is not shut down. `config.json` stores the version that ended up installed: if the installation fails after the download, the code is ahead of what is installed, and running `actualizar.ps1` again finishes it. It also stores whether the Docker context should be left active (`-NoActivarContexto`), so that an update does not change it.
+- **Moving LTS.** `migrar-ubuntu.ps1` relies on a VMware snapshot taken with the VM powered off. The upgrade runs inside the VM as a transient systemd unit (it does not depend on the SSH connection, which may drop during the process) and leaves its exit code in a file the script polls. It runs in two phases with a reboot in between (`dist-upgrade`, reboot, `do-release-upgrade`), because `do-release-upgrade` refuses to start with a reboot pending. The revert to the snapshot sits in a `finally`, so it also happens on `Ctrl+C`; and the script does not start if it finds a snapshot from an earlier migration. While it runs the marker `migrando.txt` exists, holding the id of the migrating process; as long as that process is alive, `docker-vm.ps1` refuses to power the VM on.
+
+## Known limits
+
+- No Windows folders are mounted in the VM: `-v C:\...:/path` does not work. `docker build` does, because it sends the context to the engine. Alternatives: `docker cp`, named volumes.
+- Published ports are on the VM's IP (`host.docker.internal` if you ran `hosts-docker.ps1`), not on `localhost`.
+- One VM per user: the names (aliases, context, task) are fixed.
+- Untested: a real Windows shutdown with the VM on (only the simulated notices); panel window maximized or snapped; the Ubuntu image download done by the installer itself (in the tests the image was already downloaded and only its SHA-256 was verified).

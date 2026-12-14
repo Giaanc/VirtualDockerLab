@@ -1,0 +1,18 @@
+# Plantilla. crear-vm.ps1 sustituye {{ID_INSTANCIA}}, {{IP_VM}} y {{IP_PUERTA}}.
+# IP fija: la VM debe estar siempre en la misma direccion para el alias SSH y el archivo hosts.
+instance-id: {{ID_INSTANCIA}}
+local-hostname: docker-vm
+network:
+  version: 2
+  ethernets:
+    nic0:
+      match:
+        name: "en*"
+      dhcp4: false
+      addresses:
+        - {{IP_VM}}/24
+      routes:
+        - to: default
+          via: {{IP_PUERTA}}
+      nameservers:
+        addresses: [{{IP_PUERTA}}]

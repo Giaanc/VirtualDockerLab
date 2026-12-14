@@ -1,0 +1,35 @@
+# Compilados
+/bin/
+/panel/app/
+/panel/bin/
+/panel/obj/
+*.exe
+*.pdb
+
+# Datos y descargas locales
+/descargas/
+*.ova
+*.vmdk
+config.json
+*.log
+
+# Editores
+.vs/
+.vscode/
+*.user
+
+# Vistas previas que genera crear-iconos.ps1
+/panel/iconos/vista-previa*.png
+
+# Por si alguien crea la VM o guarda claves dentro de la carpeta del repositorio
+*.vmx
+*.vmxf
+*.vmsd
+*.nvram
+*.lck
+*_ed25519*
+known_hosts*
+
+# Windows
+Thumbs.db
+desktop.ini

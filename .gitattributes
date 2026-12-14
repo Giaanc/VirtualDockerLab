@@ -1,0 +1,4 @@
+# Los mismos saltos de linea (LF) en cualquier equipo, que es como se ha probado todo.
+* text=auto eol=lf
+*.png binary
+*.ico binary
