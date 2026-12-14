@@ -112,6 +112,15 @@ $script:LangFolder = $null
 $script:Translations = $null
 Check 'no lang folder at all: no error, the English text' (-not (Test-Throws { T 'Install finished.' }) -and (T 'Install finished.') -ceq 'Install finished.')
 
+# Get-CloudInitText reads the real template of the repository (it is not modified)
+$script:Translations = $null
+$filled = Get-CloudInitText 'user-data.yaml' @{ PUBLIC_KEY = 'ssh-ed25519 AAAA test'; GATEWAY_IP = '192.168.50.2'; HOST_IP = '192.168.50.1' }
+Check 'Get-CloudInitText: replaces every placeholder of user-data.yaml' ($filled -notmatch '\{\{[A-Z_]+\}\}' -and $filled.Contains('ssh-ed25519 AAAA test') -and $filled.Contains('192.168.50.1'))
+Check 'Get-CloudInitText: the text has LF line endings only' (-not $filled.Contains("`r"))
+Check 'Get-CloudInitText: a placeholder without a value is an error' (Test-Throws { Get-CloudInitText 'user-data.yaml' @{ PUBLIC_KEY = 'x'; GATEWAY_IP = '192.168.50.2' } })
+$guestScript = [System.IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'cloud-init\guest-sync.py'))
+Check 'guest-sync.py: has each of the two values sync-vm.ps1 fills in exactly once, and is ASCII' (([regex]::Matches($guestScript, '"@@USER_DATA@@"').Count -eq 1) -and ([regex]::Matches($guestScript, '"@@SIGNATURE@@"').Count -eq 1) -and ($guestScript -notmatch '[^\x00-\x7F]'))
+
 $env:VDL_LANG = $savedLang
 $script:Translations = $null
 Remove-Item -LiteralPath $tmp -Recurse -Force

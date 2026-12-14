@@ -106,11 +106,11 @@ Write-Done (T '{0} ({1} GB disk that grows with use)' $vmx $DiskGb)
 # ---------------------------------------------------------------- 3. vmx and cloud-init
 Write-Step (T 'Configure the VM')
 function Get-Template([string]$File) {
-    $t = [System.IO.File]::ReadAllText((Join-Path $root "cloud-init\$File"))
-    $t = $t.Replace('{{PUBLIC_KEY}}', $PublicKey).Replace('{{VM_IP}}', $Ip).Replace('{{GATEWAY_IP}}', $net.Gateway)
-    $t = $t.Replace('{{HOST_IP}}', $net.HostIp).Replace('{{INSTANCE_ID}}', ("{0}-{1}" -f $Name, (Get-Date -Format 'yyyyMMddHHmmss')))
-    if ($t -match '\{\{[A-Z_]+\}\}') { throw (T 'A placeholder was left unreplaced in {0}: {1}' $File $Matches[0]) }
-    return [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($t.Replace("`r`n", "`n")))
+    $text = Get-CloudInitText $File @{
+        PUBLIC_KEY = $PublicKey; VM_IP = $Ip; GATEWAY_IP = $net.Gateway; HOST_IP = $net.HostIp
+        INSTANCE_ID = ("{0}-{1}" -f $Name, (Get-Date -Format 'yyyyMMddHHmmss'))
+    }
+    return [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($text))
 }
 $values = [ordered]@{
     'ethernet0.connectionType'      = 'nat'

@@ -203,6 +203,63 @@ static class UpdateCheck
     }
 }
 
+/// <summary>
+/// Brings the files the project keeps inside the VM up to date with the installed version, by running
+/// scripts\sync-vm.ps1 -IfNeeded -Quiet. cloud-init writes those files only when a VM is created, so without this a
+/// later version of the project would never reach a VM that already exists. The panel is what lives for as long as
+/// the VM is on, which is why it is the one that checks, every time it opens.
+/// </summary>
+static class VmFiles
+{
+    public enum Result { Current, Updated, Failed }
+
+    public static Result Sync()
+    {
+        try
+        {
+            string script = Path.Combine(Config.InstallDir, "scripts", "sync-vm.ps1");
+            if (Config.InstallDir.Length == 0 || !File.Exists(script)) return Result.Current;
+            string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            var psi = new ProcessStartInfo(ps)
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            foreach (var a in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-IfNeeded", "-Quiet" }) psi.ArgumentList.Add(a);
+            using var p = Process.Start(psi)!;
+            ChildProcesses.Add(p);
+            try
+            {
+                var stdout = p.StandardOutput.ReadToEndAsync();
+                var stderr = p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(120_000))
+                {
+                    try { p.Kill(true); } catch { }
+                    PanelLog.Write(I18n.T("The files inside the VM could not be brought up to date (code {0}): {1}", -1, I18n.T("timed out")));
+                    return Result.Failed;
+                }
+                p.WaitForExit();
+                // With -Quiet the script prints one line for programs: result=current, result=updated written=N removed=N...
+                string line = Formatting.StripAnsi((stdout.Result.Split('\n').LastOrDefault(l => l.StartsWith("result=", StringComparison.Ordinal)) ?? "").Trim());
+                if (p.ExitCode == 0) return Result.Current;
+                if (p.ExitCode == 3)
+                {
+                    PanelLog.Write(I18n.T("The files inside the VM were brought up to date ({0}).", line));
+                    return Result.Updated;
+                }
+                PanelLog.Write(I18n.T("The files inside the VM could not be brought up to date (code {0}): {1}", p.ExitCode, line.Length > 0 ? line : Formatting.StripAnsi(stderr.Result.Trim())));
+                return Result.Failed;
+            }
+            finally { ChildProcesses.Remove(p); }
+        }
+        catch (Exception e)
+        {
+            PanelLog.Write(I18n.T("The files inside the VM could not be brought up to date (code {0}): {1}", -1, e.Message));
+            return Result.Failed;
+        }
+    }
+}
+
 static class PanelLog
 {
     static readonly object Sync = new();
@@ -670,6 +727,11 @@ sealed class Dashboard
     Task<string?>? _versionTask;
     string? _newVersion;
     DateTime _nextVersionCheck = Clock.Now.AddSeconds(15);
+    // The files inside the VM are checked once each time the panel opens, and a few more times if that fails
+    // (the VM may still be starting).
+    Task<VmFiles.Result>? _syncTask;
+    DateTime _nextSync = Clock.Now.AddSeconds(8);
+    int _syncAttempts;
     int _lastWidth, _lastHeight;
 
     public Dashboard()
@@ -870,6 +932,14 @@ sealed class Dashboard
             _versionTask = null;
             if (_newVersion != before) changed = true;
         }
+        if (_syncTask is { IsCompleted: true })
+        {
+            var result = VmFiles.Result.Failed;
+            try { result = _syncTask.Result; } catch { }
+            _syncTask = null;
+            if (result == VmFiles.Result.Updated) { Notify(I18n.T("The files inside the VM were brought up to date.")); changed = true; }
+            _nextSync = result == VmFiles.Result.Failed && _syncAttempts < 4 ? Clock.Now.AddMinutes(2) : DateTime.MaxValue;
+        }
         if (_logStream != null)
         {
             while (_logStream.Lines.TryDequeue(out var l))
@@ -964,6 +1034,12 @@ sealed class Dashboard
             _listDirty = false;
             _nextList = now.AddSeconds(30);
             _listTask = Task.Run(ReadContainerList);
+        }
+        if (_syncTask == null && now >= _nextSync)
+        {
+            _nextSync = DateTime.MaxValue;
+            _syncAttempts++;
+            _syncTask = Task.Run(VmFiles.Sync);
         }
         if (_versionTask == null && now >= _nextVersionCheck)
         {

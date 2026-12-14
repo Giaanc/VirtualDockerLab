@@ -67,7 +67,7 @@ What it changes on your machine: it creates the VM, a dedicated SSH key (`~\.ssh
 | `-NoUpdateCheck` | | The panel does not check online for a new version of this project |
 | `-SkipTest` | | Skip the final test, which powers the VM on and leaves the panel open |
 
-It is safe to run again, for example after a `git pull` or after moving the repository folder (which is the installation): with the panel closed, a plain `install.ps1` reuses the VM that is already installed and only redoes the Windows side. If an earlier attempt failed halfway and left the VM folder behind, delete that folder before trying again. Changes under `cloud-init\` only apply to VMs created afterwards.
+It is safe to run again, for example after a `git pull` or after moving the repository folder (which is the installation): with the panel closed, a plain `install.ps1` reuses the VM that is already installed and only redoes the Windows side. If an earlier attempt failed halfway and left the VM folder behind, delete that folder before trying again. Changes to the files that `cloud-init\user-data.yaml` writes inside the VM reach a VM that already exists too, through the panel (see [Files inside the VM](#files-inside-the-vm)); the template's commands and packages are not run again, and two files are never overwritten.
 
 ## Use
 
@@ -134,11 +134,27 @@ powershell -ExecutionPolicy Bypass -File .\update.ps1             # shows the ch
 powershell -ExecutionPolicy Bypass -File .\update.ps1 -CheckOnly  # only says whether there is a new version
 ```
 
-It never updates without your consent. When you accept, it runs `git pull` (only if you have not modified files in the repository), rebuilds, reinstalls and reopens the panel, without shutting the VM down. If the installation fails halfway, running `update.ps1` again finishes it. To stop the panel from checking: `install.ps1 -NoUpdateCheck`, or `"checkForUpdates": false` in `%LOCALAPPDATA%\docker-vm\config.json`.
+It never updates without your consent. When you accept, it runs `git pull` (only if you have not modified files in the repository), rebuilds, reinstalls and reopens the panel, without shutting the VM down. The reopened panel then brings the files inside the VM up to date if the new version changed them (see [Files inside the VM](#files-inside-the-vm)). If the installation fails halfway, running `update.ps1` again finishes it. To stop the panel from checking: `install.ps1 -NoUpdateCheck`, or `"checkForUpdates": false` in `%LOCALAPPDATA%\docker-vm\config.json`.
 
 ### System updates inside the VM
 
 Three minutes after powering on, and at most once every 7 days, the VM runs `apt-get update` and `upgrade`. Docker is updated automatically too, but never while the VM is in use, because updating it restarts the engine and would cut short whatever you are doing: that run only downloads the new version, which is installed the next time the VM powers on, before Docker starts (that power-on takes a few seconds longer). If you shut the VM down in the middle of a run, the shutdown waits up to 2 minutes for it to finish. The interval is in `/etc/docker-vm-update.conf` inside the VM (`DAYS=0` turns it off) and the log is `/var/log/docker-vm-update.log`. To update everything right away, without waiting for the next power-on (it restarts the engine and its containers): `ssh docker-vm sudo /usr/local/sbin/docker-vm-update now`.
+
+### Files inside the VM
+
+cloud-init configures the VM only once, on its first boot, so the files this project keeps inside it (the systemd units, the updater `/usr/local/sbin/docker-vm-update` and the `dnsmasq` configuration) would stay as they were when the VM was created. To avoid that, the panel runs `scripts\sync-vm.ps1 -IfNeeded -Quiet` by itself about 8 seconds after it opens: every time the VM powers on, and also after `update.ps1` reopens the panel. It compares a signature kept inside the VM (`/var/lib/docker-vm/files-signature`) with the one of the installed version; if they match, that is all (one short SSH connection in the background). If not, it writes again, from the same template a new VM uses (`cloud-init\user-data.yaml`), every file whose content or permissions differ. The panel then shows a short notice and writes a line to `panel.log`. If it fails (for example because the VM is still starting) it tries again a few times, two minutes apart.
+
+What it does not touch: Docker is not restarted, so running containers keep running; the template's commands are not run again, so Docker is not reinstalled (a future change that needs a new package or a command would not reach an existing VM this way); and `/etc/docker/daemon.json` and `/etc/docker-vm-update.conf`, which you may have edited, are never overwritten (they are written only if missing). `dnsmasq` is restarted only if its configuration changed.
+
+A VM created by version 1.0.0 is also moved to the English names the first time: its old units and files (`docker-vm-actualizar*`, `docker-vm-anunciar.service`) are removed, and what they held (the update interval, the date of the last system update, a Docker update that was already downloaded and the update log) is carried over.
+
+By hand, which is rarely needed, with the VM running (it says what it wrote and removed):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\sync-vm.ps1
+```
+
+`-IfNeeded` does nothing if the VM is already up to date, `-Quiet` prints one line for programs, and `-Vmx` and `-Ip` point it at a VM other than the installed one. Exit codes: 0 already up to date, 3 just brought up to date, 2 the VM is not running, 1 error. Inside the VM it needs Python 3 with PyYAML, which Ubuntu's cloud images already have because cloud-init needs it.
 
 ### Moving to a newer Ubuntu LTS
 
@@ -165,7 +181,7 @@ Before touching anything it takes a VMware snapshot. Then it upgrades Ubuntu, re
 
 ## How it works
 
-`docker` talks to the VM over SSH (context `docker-vm` → `ssh://docker-vm`). Before each connection, SSH runs a script that powers the VM on if it is off. The panel is started by a scheduled task so that it does not depend on the process that powered the VM on.
+`docker` talks to the VM over SSH (context `docker-vm` → `ssh://docker-vm`). Before each connection, SSH runs a script that powers the VM on if it is off. The panel is started by a scheduled task so that it does not depend on the process that powered the VM on, and it is the panel that brings the files inside the VM up to date after each power-on (see [Files inside the VM](#files-inside-the-vm)).
 
 The details, and what had to be measured so the panel does not steal focus and startup does not take a minute, are in the [technical notes](docs/technical-notes.md).
 
@@ -173,7 +189,7 @@ The details, and what had to be measured so the panel does not steal focus and s
 
 - **Exposure.** The VM is on VMware's NAT network (VMnet8). The Docker engine is reachable only through SSH, and SSH accepts only the key the installer creates (no passwords). Ports published by containers can be reached from Windows and from other VMs on VMnet8, not from your LAN, unless you add port forwarding in VMware's Virtual Network Editor.
 - **The SSH key has no passphrase** (`~\.ssh\docker-vm_ed25519`) so that `docker` works unattended. Any program running as you can use it to get root in the VM (user `dvm` is in the `docker` group and has passwordless `sudo`), which is what access to `docker` already means. It gives no access to Windows files.
-- **What runs on Windows.** The installer adds a marked block at the top of `~\.ssh\config` (the previous version is kept as `config.docker-vm.bak`); its `Match … exec` line runs `scripts\docker-vm.ps1` before each connection, and a scheduled task starts the panel from this folder. Keep the folder where only your user can write (under your profile, not `C:\docker-vm`).
+- **What runs on Windows.** The installer adds a marked block at the top of `~\.ssh\config` (the previous version is kept as `config.docker-vm.bak`); its `Match … exec` line runs `scripts\docker-vm.ps1` before each connection, and a scheduled task starts the panel from this folder; the panel, in turn, sends `cloud-init\guest-sync.py` to the VM over SSH and runs it there as root (see [Files inside the VM](#files-inside-the-vm)). Keep the folder where only your user can write (under your profile, not `C:\docker-vm`).
 - **Downloads.** The Ubuntu image is checked against `SHA256SUMS` fetched over HTTPS from the same server, without verifying its GPG signature; `-Ova` skips the check. Docker comes from Docker's apt repository, and `-InstallClient` installs Docker's packages from winget. The VM updates its own system and Docker by itself (see [Maintenance](#system-updates-inside-the-vm)).
 - `hosts-docker.ps1` is optional and needs administrator rights; it only changes the `host.docker.internal` and `gateway.docker.internal` lines. `uninstall.ps1 -DeleteVm` permanently deletes the VM with all its images, containers and volumes.
 

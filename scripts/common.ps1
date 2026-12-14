@@ -466,6 +466,17 @@ function Get-NewHosts([string]$Text, [string]$Ip) {
     return $body + ($block -join $nl) + $nl
 }
 
+function Get-CloudInitText([string]$File, [hashtable]$Values) {
+    # The template cloud-init\$File with every {{PLACEHOLDER}} replaced by its value in $Values, with LF line
+    # endings. create-vm.ps1 uses it to configure a new VM and sync-vm.ps1 to bring an existing one up to date, so
+    # both get exactly the same files. Throws if a placeholder is left: a VM configured with "{{HOST_IP}}" is useless.
+    $root = Split-Path -Parent $PSScriptRoot
+    $text = [System.IO.File]::ReadAllText((Join-Path $root "cloud-init\$File")).Replace("`r`n", "`n")
+    foreach ($key in $Values.Keys) { $text = $text.Replace('{{' + $key + '}}', [string]$Values[$key]) }
+    if ($text -match '\{\{[A-Z_]+\}\}') { throw (T 'A placeholder was left unreplaced in {0}: {1}' $File $Matches[0]) }
+    return $text
+}
+
 function Get-Sha256([string]$Path) {
     # SHA-256 of a file, in lower case. With .NET and not Get-FileHash, which in Windows PowerShell 5.1 is a function
     # of the Utility module and stops existing if the session inherits the module paths of PowerShell 7.
