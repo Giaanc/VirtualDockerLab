@@ -889,8 +889,9 @@ sealed class Dashboard
             if (l.Err) continue;
             var ev = ParseEvent(l.Line);
             if (ev == null) continue;
-            _events.Insert(0, ev with { Text = Formatting.StripAnsi(ev.Text) });
-            if (_events.Count > 200) _events.RemoveAt(_events.Count - 1);
+            // In the order they happened: the newest one is the last.
+            _events.Add(ev with { Text = Formatting.StripAnsi(ev.Text) });
+            if (_events.Count > 200) _events.RemoveAt(0);
             _listDirty = true;
             _lastEvent = Clock.Now;
             PanelLog.Write(ev.Text);
@@ -1612,7 +1613,10 @@ sealed class Dashboard
         body["table"].Update(new Spectre.Console.Panel(new Markup(string.Join("\n", rows)) { Overflow = Overflow.Crop })
         { Border = BoxBorder.Rounded, BorderStyle = new Style(Theme.Border), Expand = true, Padding = new Padding(0, 0) }.Header(listTitle));
 
-        var lines = _events.Take(Math.Max(1, eventsHeight - 2)).Select(e =>
+        // Read like a log: what happened first is on top and the newest line is the last one. When they do not all
+        // fit, the oldest ones go out of sight.
+        int eventRows = Math.Max(1, eventsHeight - 2);
+        var lines = _events.Skip(Math.Max(0, _events.Count - eventRows)).Select(e =>
             new Markup($"[#565f89]{e.Time:HH:mm:ss}[/]  [{e.Color}]{e.Icon}[/]  {Markup.Escape(Formatting.Truncate(e.Text, width - 20))}")).Cast<IRenderable>().ToList();
         if (lines.Count == 0) lines.Add(new Markup($"[#565f89]{I18n.T("No activity yet. What the containers do (start, exit, pull images…) will show up here.")}[/]"));
         body["events"].Update(new Spectre.Console.Panel(new Rows(lines)) { Border = BoxBorder.Rounded, BorderStyle = new Style(Theme.Border), Expand = true }.Header($" [bold #c0caf5]{I18n.T("Activity")}[/] "));

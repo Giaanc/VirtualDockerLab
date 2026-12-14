@@ -1,5 +1,9 @@
 # VirtualDockerLab changelog
 
+## 2.3.1
+
+- The Activity list of the panel reads like a log: what happened first is on top and the newest line is at the bottom (it was the other way round). When the lines do not all fit, the oldest ones go out of sight.
+
 ## 2.3.0
 
 - English is now the default language, whatever the Windows display language is (until 2.2.0 the panel and the scripts followed it). The panel has a language selector (`F2` in the main menu): the change takes effect at once, is remembered in `config.json` and is the language the scripts use too. The installer accepts `-Language`, and the environment variable `VDL_LANG` still forces a language for one session and takes precedence over the saved choice. Note for people updating: an installation that showed another language because of Windows now shows English until a language is chosen.
