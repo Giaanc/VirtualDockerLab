@@ -40,6 +40,7 @@
   "Could not read the container list:": "Não foi possível ler a lista de contêineres:",
   "Could not read the published version ({0}).": "Não foi possível ler a versão publicada ({0}).",
   "Could not read {0}: {1}": "Não foi possível ler {0}: {1}",
+  "Could not replace the launcher: it is in use ({0}).": "Não foi possível substituir o inicializador: ele está em uso ({0}).",
   "Could not run the hello-world test container (it has to be downloaded from Docker Hub). Docker is running, though.": "Não foi possível executar o contêiner de teste hello-world (ele precisa ser baixado do Docker Hub). O Docker, porém, está em execução.",
   "Could not set up the session-end notice: {0}": "Não foi possível configurar o aviso de fim de sessão: {0}",
   "Could not update: {0}": "Não foi possível atualizar: {0}",

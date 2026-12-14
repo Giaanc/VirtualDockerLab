@@ -1,5 +1,9 @@
 # VirtualDockerLab changelog
 
+## 2.1.1
+
+- Fixed: an update or reinstall started within a few seconds of the panel opening failed with "Could not compile the launcher", because the launcher that had just opened the panel was still running and its file could not be overwritten. The installer now waits for it.
+
 ## 2.1.0
 
 - Files inside an existing VM are now brought up to date: when a new version of the project is installed, the panel runs `scripts\sync-vm.ps1` by itself and writes again the services, the updater and the `dnsmasq` configuration that differ. Docker is not restarted, and `/etc/docker/daemon.json` and `/etc/docker-vm-update.conf` are never overwritten. It can also be run by hand.
