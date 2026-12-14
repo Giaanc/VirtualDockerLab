@@ -46,6 +46,10 @@ $ErrorActionPreference = 'Stop'
 # The language asked for applies from the first message of this installation on (and to the scripts it calls).
 if ($Language) { $env:VDL_LANG = $Language.Trim().ToLowerInvariant() }
 . (Join-Path $PSScriptRoot 'scripts\common.ps1')
+# A language without a translation is refused before anything is done.
+if ($Language -and (@(Get-AvailableLanguages) -notcontains $Language.Trim().ToLowerInvariant())) {
+    throw (T 'There is no translation for "{0}". Languages available: {1}' $Language ((Get-AvailableLanguages) -join ', '))
+}
 $scripts = Join-Path $PSScriptRoot 'scripts'
 
 # ---------------------------------------------------------------- requirements
