@@ -21,6 +21,8 @@ What you cannot see by reading the code: why each piece is built the way it is, 
 
 Per-machine data lives in `%LOCALAPPDATA%\docker-vm\`: `config.json` (paths to `vmrun.exe` and the `.vmx`, IP), `panel.log`, `window.txt` (window position) and `panel-launched.txt` (a marker so the panel is not requested twice in a row).
 
+- **Language.** The translations are the files in `lang\`. English is the default, whatever the Windows display language is; the order is the environment variable `VDL_LANG`, then `language` in `config.json`, then English. The panel applies a change of language (`F2`) without restarting: it reloads the translation table. It writes `config.json` by replacing the file, not by editing it in place, because `docker-vm.ps1`, which SSH runs before every `docker` command, reads that file at any moment and must never find it half written.
+
 ## How `docker` reaches the VM
 
 The Docker context `docker-vm` points to `ssh://docker-vm`. Every `docker` command opens an SSH connection and, before connecting, SSH evaluates this line of `~/.ssh/config`:

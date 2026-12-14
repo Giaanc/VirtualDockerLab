@@ -14,7 +14,8 @@ param(
     [switch]$NoActivateContext,
     [switch]$ActivateContext,
     [switch]$Shortcuts,
-    [switch]$NoUpdateCheck
+    [switch]$NoUpdateCheck,
+    [string]$Language
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -59,6 +60,13 @@ if ($previous) {
     if ($previous.versionUrl) { $cfg.versionUrl = $previous.versionUrl }
     if ($previous.language) { $cfg.language = $previous.language }
     if (-not $NoActivateContext -and -not $ActivateContext -and $null -ne $previous.activateContext) { $cfg.activateContext = [bool]$previous.activateContext }
+}
+# The language of the panel and of the scripts: English unless one is chosen here or, later, in the panel (F2).
+if ($Language) {
+    $Language = $Language.Trim().ToLowerInvariant()
+    $available = @(Get-AvailableLanguages)
+    if ($available -notcontains $Language) { throw (T 'There is no translation for "{0}". Languages available: {1}' $Language ($available -join ', ')) }
+    $cfg.language = $Language
 }
 # The configuration is written at the end, once everything else has gone well: that way "version" tells the truth.
 $activate = [bool]$cfg.activateContext

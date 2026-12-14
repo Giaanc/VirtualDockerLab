@@ -96,7 +96,7 @@ foreach ($n in 'Start', 'Stop', 'Status', 'Encender', 'Apagar', 'Estado') {
 # From the data folder only what is known to belong to docker-vm is deleted, never the whole folder blindly.
 # Each file under its current name and under the one 1.0.0 used.
 if (Test-Path -LiteralPath $script:DataFolder) {
-    foreach ($f in 'config.json', 'panel.log', 'window.txt', 'panel-ventana.txt', 'panel-launched.txt', 'ventana-lanzada.txt',
+    foreach ($f in 'config.json', 'config.json.new', 'panel.log', 'window.txt', 'panel-ventana.txt', 'panel-launched.txt', 'ventana-lanzada.txt',
                    'stopping.txt', 'apagando.txt', 'session-ending.txt', 'fin-de-sesion.txt', 'update-check.json', 'actualizacion.json',
                    'upgrade-failed.log', 'migracion-fallida.log', 'upgrading.txt', 'migrando.txt') {
         $path = Join-Path $script:DataFolder $f

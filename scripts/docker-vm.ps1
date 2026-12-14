@@ -35,10 +35,10 @@ function T([string]$Text) {
         $table = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::Ordinal)
         try {
             $ErrorActionPreference = 'Stop'
-            # Language: $env:VDL_LANG, else "language" in config.json, else the Windows display language.
+            # Language: $env:VDL_LANG, else "language" in config.json, else English (the default).
             $code = $env:VDL_LANG
             if (-not $code -and $cfg -and $cfg.language) { $code = $cfg.language }
-            if (-not $code) { $code = [System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName }
+            if (-not $code) { $code = 'en' }
             # lang\<code>.json in the repository root, the parent of this script's folder.
             $file = [System.IO.Path]::Combine((Split-Path -Parent $PSScriptRoot), 'lang', "$code".Trim().ToLowerInvariant() + '.json')
             if ([System.IO.File]::Exists($file)) {

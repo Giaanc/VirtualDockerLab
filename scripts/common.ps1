@@ -23,15 +23,26 @@ $script:LangFolder     = if ($PSScriptRoot) { Join-Path (Split-Path -Parent $PSS
 $script:Translations   = $null
 
 function Get-Language {
-    # Code of the language for messages: $env:VDL_LANG, else "language" in config.json, else the Windows display
-    # language. Always lower case.
+    # Code of the language for messages: $env:VDL_LANG, else "language" in config.json (chosen in the panel with F2
+    # or with install.ps1 -Language), else English. It does not follow the display language of Windows: English is
+    # the default. Always lower case.
     $code = $env:VDL_LANG
     if (-not $code) {
         $saved = Get-SavedConfig
         if ($saved -and $saved.language) { $code = $saved.language }
     }
-    if (-not $code) { $code = [System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName }
+    if (-not $code) { $code = 'en' }
     return "$code".Trim().ToLowerInvariant()
+}
+
+function Get-AvailableLanguages {
+    # English plus every language that has a table in the lang folder.
+    $codes = @('en')
+    if ($script:LangFolder -and (Test-Path -LiteralPath $script:LangFolder)) {
+        $codes += @(Get-ChildItem -LiteralPath $script:LangFolder -Filter '*.json' | ForEach-Object { $_.BaseName.ToLowerInvariant() } |
+            Where-Object { $_ -ne 'en' -and $_ -match '^[a-z]{2,3}$' } | Sort-Object)
+    }
+    return $codes
 }
 
 function T([string]$Text) {

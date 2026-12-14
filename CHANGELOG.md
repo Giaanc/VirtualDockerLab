@@ -1,5 +1,10 @@
 # VirtualDockerLab changelog
 
+## 2.3.0
+
+- English is now the default language, whatever the Windows display language is (until 2.2.0 the panel and the scripts followed it). The panel has a language selector (`F2` in the main menu): the change takes effect at once, is remembered in `config.json` and is the language the scripts use too. The installer accepts `-Language`, and the environment variable `VDL_LANG` still forces a language for one session and takes precedence over the saved choice. Note for people updating: an installation that showed another language because of Windows now shows English until a language is chosen.
+- An "About" view in the panel (`F1`) and an "About" section in the README, with the author's links.
+
 ## 2.2.0
 
 - Packages and commands now reach an existing VM too, not only files. What the template ran once on the first boot (install the base packages, set up Docker's repository, install Docker, enable the services) is now a script inside the VM, `/usr/local/sbin/docker-vm-setup`, run by `docker-vm-setup.service`. A new VM runs it on its first boot and an existing one runs it when the panel brings it up to date, so there is a single source for both: a package or a command that a later version adds to the script reaches every VM. Every step checks before it acts, so it can run any number of times. It never restarts Docker, not even when one of Docker's packages has to be installed.

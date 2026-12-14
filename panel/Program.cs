@@ -12,7 +12,9 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -47,7 +49,7 @@ static class Config
     public static readonly string? Version;
     /// <summary>Alternative address of the VERSION file (for testing or for your own copies of the repository).</summary>
     public static readonly string? VersionUrl;
-    /// <summary>Two-letter code of the language forced in config.json; null to follow Windows.</summary>
+    /// <summary>Two-letter code of the language saved in config.json; null means English, the default.</summary>
     public static readonly string? Language;
 
     /// <summary>Why the configuration could not be used; null if it is fine.</summary>
@@ -80,6 +82,27 @@ static class Config
         catch (FileNotFoundException) { Error = I18n.T("{0} is missing. Run install.ps1.", ConfigFile); }
         catch (Exception e) { Error = I18n.T("Could not read {0}: {1}", ConfigFile, e.Message); }
     }
+
+    /// <summary>
+    /// Saves in config.json the language chosen in the panel; the scripts read it from there too. The file is
+    /// replaced in one step, because the script that runs before every docker command may be reading it right now.
+    /// Returns null if it went well, or the reason if it did not.
+    /// </summary>
+    public static string? SaveLanguage(string code)
+    {
+        try
+        {
+            var root = JsonNode.Parse(File.ReadAllText(ConfigFile)) as JsonObject ?? throw new InvalidDataException(ConfigFile);
+            root["language"] = code;
+            string text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + "\r\n";
+            string temporary = ConfigFile + ".new";
+            // With a BOM, like the installer writes it, so that Windows PowerShell 5.1 reads paths with accents right.
+            File.WriteAllText(temporary, text, new UTF8Encoding(true));
+            File.Move(temporary, ConfigFile, true);
+            return null;
+        }
+        catch (Exception e) { return e.Message; }
+    }
 }
 
 /// <summary>
@@ -90,29 +113,87 @@ static class Config
 /// </summary>
 static class I18n
 {
-    // Loaded on first use, which can happen inside Config's static constructor (to word its error): by then the
-    // Config fields read here already have their values.
-    static readonly Lazy<Dictionary<string, string>?> _table = new(Load);
+    static readonly object _gate = new();
+    static volatile Dictionary<string, string>? _table;
+    static volatile bool _loaded;
 
-    static Dictionary<string, string>? Load()
+    /// <summary>Code of the language in use: "en" when no table was found for the one that was asked for.</summary>
+    public static string Current { get; private set; } = "en";
+
+    // English is the default. The language is the one in VDL_LANG, else the one saved in config.json (chosen in the
+    // panel with F2, or with install.ps1 -Language), else English: it does not follow the language of Windows.
+    // The first use can happen inside Config's static constructor (to word its error): by then the Config fields
+    // read here already have their values.
+    static void EnsureLoaded()
+    {
+        if (_loaded) return;
+        lock (_gate)
+        {
+            if (_loaded) return;
+            string? code = Environment.GetEnvironmentVariable("VDL_LANG");
+            if (string.IsNullOrWhiteSpace(code)) code = Config.Language;
+            Use(code);
+            _loaded = true;
+        }
+    }
+
+    static void Use(string? code)
+    {
+        Dictionary<string, string>? table = null;
+        string current = "en";
+        try
+        {
+            code = (code ?? "").Trim().ToLowerInvariant();
+            // Only a plain language code: it becomes part of a file path.
+            if (code != "en" && Regex.IsMatch(code, "^[a-z]{2,3}$") && Config.InstallDir.Length > 0)
+            {
+                string file = Path.Combine(Config.InstallDir, "lang", code + ".json");
+                if (File.Exists(file))
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                    table = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var entry in doc.RootElement.EnumerateObject())
+                        if (entry.Value.ValueKind == JsonValueKind.String) table[entry.Name] = entry.Value.GetString()!;
+                    current = code;
+                }
+            }
+        }
+        catch { table = null; current = "en"; }
+        _table = table;
+        Current = current;
+    }
+
+    /// <summary>Switches to another language at once (the language list of the panel). A code without a table means English.</summary>
+    public static void SetLanguage(string code)
+    {
+        lock (_gate) { Use(code); _loaded = true; }
+    }
+
+    /// <summary>English plus every language that has a table in the lang folder of the installation.</summary>
+    public static List<string> Available()
+    {
+        var codes = new List<string> { "en" };
+        try
+        {
+            if (Config.InstallDir.Length > 0)
+                codes.AddRange(Directory.GetFiles(Path.Combine(Config.InstallDir, "lang"), "*.json")
+                    .Select(f => Path.GetFileNameWithoutExtension(f).ToLowerInvariant())
+                    .Where(c => c != "en" && Regex.IsMatch(c, "^[a-z]{2,3}$"))
+                    .OrderBy(c => c, StringComparer.Ordinal));
+        }
+        catch { }
+        return codes;
+    }
+
+    /// <summary>The name a language gives itself ("Español", "Deutsch"); its code if Windows does not know it.</summary>
+    public static string NativeName(string code)
     {
         try
         {
-            string? code = Environment.GetEnvironmentVariable("VDL_LANG");
-            if (string.IsNullOrWhiteSpace(code)) code = Config.Language;
-            if (string.IsNullOrWhiteSpace(code)) code = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
-            code = code.Trim().ToLowerInvariant();
-            // Only a plain language code: it becomes part of a file path.
-            if (!Regex.IsMatch(code, "^[a-z]{2,3}$") || Config.InstallDir.Length == 0) return null;
-            string file = Path.Combine(Config.InstallDir, "lang", code + ".json");
-            if (!File.Exists(file)) return null;
-            using var doc = JsonDocument.Parse(File.ReadAllText(file));
-            var table = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var entry in doc.RootElement.EnumerateObject())
-                if (entry.Value.ValueKind == JsonValueKind.String) table[entry.Name] = entry.Value.GetString()!;
-            return table;
+            string name = CultureInfo.GetCultureInfo(code).NativeName;
+            return name.Length > 0 ? char.ToUpper(name[0], CultureInfo.InvariantCulture) + name[1..] : code;
         }
-        catch { return null; }
+        catch { return code; }
     }
 
     /// <summary>
@@ -123,10 +204,28 @@ static class I18n
     public static string T(string text, params object?[] args)
     {
         string s = text;
-        try { if (_table.Value is { } table && table.TryGetValue(text, out var translated)) s = translated; } catch { }
+        try { EnsureLoaded(); if (_table is { } table && table.TryGetValue(text, out var translated)) s = translated; } catch { }
         if (args == null || args.Length == 0) return s;
         try { return string.Format(CultureInfo.CurrentCulture, s, args); }
         catch { return s; }
+    }
+}
+
+/// <summary>Who makes the project and where to find them: what the About view (F1) shows.</summary>
+static class About
+{
+    public const string Author = "Giaanc";
+    public const string Web = "https://giaanc.cl/";
+    public const string GitHub = "https://github.com/Giaanc";
+    public const string KoFi = "https://ko-fi.com/giaanc";
+    public const string Contact = "contacto@giaanc.cl";
+    public static string Project => "https://github.com/" + Config.Repository;
+
+    /// <summary>Opens an address with the default browser. It takes the focus, which is what the user asked for.</summary>
+    public static bool Open(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose(); return true; }
+        catch { return false; }
     }
 }
 
@@ -669,7 +768,9 @@ static class Formatting
 
 sealed class Dashboard
 {
-    enum Mode { Menu, Log, Processes, Usage, Details, Confirm, Stopping, Stopped }
+    enum Mode { Menu, Log, Processes, Usage, Details, Confirm, Stopping, Stopped, About, Language }
+    List<string> _languages = new();
+    int _languageIndex;
 
     Mode _mode = Mode.Menu;
     List<Container> _containers = new();
@@ -1148,6 +1249,12 @@ sealed class Dashboard
                         case ConsoleKey.R: OpenView(Mode.Usage, true); break;
                         case ConsoleKey.D: OpenView(Mode.Details, false); break;
                         case ConsoleKey.A: _listDirty = true; _lastEvent = DateTime.MinValue; Notify(I18n.T("Refreshing the list…")); break;
+                        case ConsoleKey.F1: _mode = Mode.About; break;
+                        case ConsoleKey.F2:
+                            _languages = I18n.Available();
+                            _languageIndex = Math.Max(0, _languages.IndexOf(I18n.Current));
+                            _mode = Mode.Language;
+                            break;
                         case ConsoleKey.U when _newVersion != null:
                             Notify(UpdateCheck.OpenUpdater() ? I18n.T("The update opened in another window.") : I18n.T("update.ps1 was not found in the installation folder."));
                             break;
@@ -1173,6 +1280,38 @@ sealed class Dashboard
                     if (back) { GoBack(); break; }
                     if (k.Key is ConsoleKey.Enter or ConsoleKey.A) _nextView = DateTime.MinValue;
                     break;
+                case Mode.About:
+                {
+                    if (back) { _mode = Mode.Menu; break; }
+                    string? url = k.Key switch
+                    {
+                        ConsoleKey.D1 or ConsoleKey.NumPad1 => About.Web,
+                        ConsoleKey.D2 or ConsoleKey.NumPad2 => About.GitHub,
+                        ConsoleKey.D3 or ConsoleKey.NumPad3 => About.KoFi,
+                        ConsoleKey.D4 or ConsoleKey.NumPad4 => About.Project,
+                        _ => null,
+                    };
+                    if (url != null) Notify(About.Open(url) ? I18n.T("Opened in the browser.") : I18n.T("The browser could not be opened."));
+                    break;
+                }
+                case Mode.Language:
+                {
+                    if (back) { _mode = Mode.Menu; break; }
+                    if (k.Key == ConsoleKey.UpArrow) _languageIndex = Math.Max(0, _languageIndex - 1);
+                    else if (k.Key == ConsoleKey.DownArrow) _languageIndex = Math.Min(_languages.Count - 1, _languageIndex + 1);
+                    else if (k.Key == ConsoleKey.Enter && _languages.Count > 0)
+                    {
+                        // Applied at once: every text is looked up when it is drawn. Saved so that the next start of
+                        // the panel, and the scripts, use it too.
+                        string code = _languages[_languageIndex];
+                        I18n.SetLanguage(code);
+                        string? error = Config.SaveLanguage(code);
+                        _mode = Mode.Menu;
+                        if (error == null) { Notify(I18n.T("Language: {0}", I18n.NativeName(code))); PanelLog.Write(I18n.T("Language: {0}", I18n.NativeName(code))); }
+                        else Notify(I18n.T("The language could not be saved: {0}", error));
+                    }
+                    break;
+                }
                 case Mode.Confirm:
                     // S (yes in Spanish) and Y mean yes in any language, and so does the letter the hint shows.
                     if (k.Key is ConsoleKey.S or ConsoleKey.Y || IsLetter(k, I18n.T("Y"))) ShutDown(I18n.T("Ctrl+C in the panel (confirmed)"));
@@ -1342,12 +1481,15 @@ sealed class Dashboard
     {
         int width = Math.Max(60, Console.WindowWidth), height = Math.Max(16, Console.WindowHeight);
         if (width != _lastWidth || height != _lastHeight) { Console.Write("\x1b[2J"); _lastWidth = width; _lastHeight = height; }
+        // The main menu has a second line of keys (About and Language).
+        int footerRows = _mode == Mode.Menu ? 2 : 1;
+        int bodyRows = height - 4 - footerRows;
         var root = new Layout("root").SplitRows(
             new Layout("header").Size(3),
-            new Layout("body").Size(height - 5),
-            new Layout("footer").Size(1));
+            new Layout("body").Size(bodyRows),
+            new Layout("footer").Size(footerRows));
         root["header"].Update(HeaderBar());
-        root["body"].Update(Body(width, height - 5));
+        root["body"].Update(Body(width, bodyRows));
         root["footer"].Update(Footer());
 
         var sw = new StringWriter();
@@ -1390,10 +1532,14 @@ sealed class Dashboard
         if (_notice != null && Clock.Now < _noticeUntil) return new Markup($" [#e0af68]{Markup.Escape(_notice)}[/]");
         return _mode switch
         {
-            Mode.Menu => new Markup($" {K("↑↓")} {I18n.T("select")} {K(I18n.T("Enter"))} {I18n.T("log")} {K("P")} {I18n.T("processes")} {K("R")} {I18n.T("usage")} {K("D")} {I18n.T("details")} {K("A")} {I18n.T("refresh")} {(_newVersion != null ? K("U") + " " + I18n.T("new version") + " " : "")} [bold #1a1b26 on #f7768e] {I18n.T("Ctrl+C")} [/] {I18n.T("shut down VM")} [#565f89]{I18n.T("(closing also shuts it down)")}[/]"),
+            Mode.Menu => new Rows(
+                new Markup($" {K("↑↓")} {I18n.T("select")} {K(I18n.T("Enter"))} {I18n.T("log")} {K("P")} {I18n.T("processes")} {K("R")} {I18n.T("usage")} {K("D")} {I18n.T("details")} {K("A")} {I18n.T("refresh")} {(_newVersion != null ? K("U") + " " + I18n.T("new version") + " " : "")} [bold #1a1b26 on #f7768e] {I18n.T("Ctrl+C")} [/] {I18n.T("shut down VM")} [#565f89]{I18n.T("(closing also shuts it down)")}[/]"),
+                new Markup($" {K("F1")} {I18n.T("about")}  {K("F2")} {I18n.T("language")}  [#565f89]{Markup.Escape(I18n.NativeName(I18n.Current))}[/]")),
             Mode.Log => new Markup($" {K(I18n.T("Esc"))} {I18n.T("back")}  {K("↑↓")} {K(I18n.T("PgUp PgDn"))} {I18n.T("scroll")}  {K(I18n.T("Home"))} {I18n.T("beginning")}  {K(I18n.T("End"))} {I18n.T("live")}   [#565f89]{(_logScroll > 0 ? I18n.T("view paused, End to follow live") : I18n.T("following live"))}[/]"),
             Mode.Processes or Mode.Usage or Mode.Details => new Markup($" {K(I18n.T("Esc"))} {I18n.T("back")}  {K(I18n.T("Enter"))} {I18n.T("refresh")}   [#565f89]{(_mode == Mode.Details ? "" : I18n.T("refreshes automatically"))}[/]"),
             Mode.Confirm => new Markup($" {K(I18n.T("Y"))} {I18n.T("yes, shut down")}   {K(I18n.T("N"))} {I18n.T("no")}"),
+            Mode.About => new Markup($" {K(I18n.T("Esc"))} {I18n.T("back")}   {K("1")} {K("2")} {K("3")} {K("4")} {I18n.T("open in the browser")}"),
+            Mode.Language => new Markup($" {K("↑↓")} {I18n.T("select")}  {K(I18n.T("Enter"))} {I18n.T("apply")}  {K(I18n.T("Esc"))} {I18n.T("back")}"),
             _ => new Markup(""),
         };
     }
@@ -1408,6 +1554,8 @@ sealed class Dashboard
             Mode.Usage => UsageView(width),
             Mode.Details => DetailsView(),
             Mode.Confirm => ConfirmView(),
+            Mode.About => AboutView(),
+            Mode.Language => LanguageView(),
             Mode.Stopping => Banner("●  " + I18n.T("Shutting down the VM cleanly…"),
                 $"{(Clock.Now - _stoppingSince).TotalSeconds:N0} s" + ((Clock.Now - _stoppingSince).TotalSeconds > 12 ? "\n\n" + I18n.T("If the VM was updating its system, it waits for that to finish (up to 2 minutes).") : ""), Theme.Amber),
             _ => Banner("○  " + I18n.T("The VM is off"), I18n.T("This window closes in {0} s", Math.Max(0, 10 - (int)(Clock.Now - _stoppedSince).TotalSeconds)), Theme.Dim),
@@ -1588,6 +1736,44 @@ sealed class Dashboard
         else content = LoadingView();
         return new Spectre.Console.Panel(content) { Border = BoxBorder.Rounded, BorderStyle = new Style(Theme.Green), Expand = true, Padding = new Padding(2, 1) }
             .Header($" [bold]{I18n.T("Usage")}[/] · [bold white]{Markup.Escape(c.Name)}[/] ");
+    }
+
+    IRenderable AboutView()
+    {
+        string K(string k) => Formatting.KeyCap(k);
+        var links = new Grid().AddColumn(new GridColumn().NoWrap().PadRight(2)).AddColumn(new GridColumn().NoWrap().PadRight(3)).AddColumn(new GridColumn());
+        links.AddRow(new Markup(K("1")), new Markup("[#737aa2]Web[/]"), new Markup($"[#7dcfff]{Markup.Escape(About.Web)}[/]"));
+        links.AddRow(new Markup(K("2")), new Markup("[#737aa2]GitHub[/]"), new Markup($"[#7dcfff]{Markup.Escape(About.GitHub)}[/]"));
+        links.AddRow(new Markup(K("3")), new Markup("[#737aa2]Ko-fi[/]"), new Markup($"[#7dcfff]{Markup.Escape(About.KoFi)}[/]  [#565f89]{Markup.Escape(I18n.T("to support the project"))}[/]"));
+        links.AddRow(new Markup(K("4")), new Markup($"[#737aa2]{Markup.Escape(I18n.T("Project"))}[/]"), new Markup($"[#7dcfff]{Markup.Escape(About.Project)}[/]"));
+        links.AddRow(new Markup(""), new Markup($"[#737aa2]{Markup.Escape(I18n.T("Contact"))}[/]"), new Markup($"[white]{Markup.Escape(About.Contact)}[/]"));
+        var content = new Rows(
+            new Markup($"[bold #c0caf5]VirtualDockerLab[/] [#737aa2]{Markup.Escape(Config.Version ?? "")}[/]"),
+            new Markup($"[#a9b1d6]{Markup.Escape(I18n.T("Docker Engine on Windows inside a VMware Workstation VM that powers on by itself when you need it."))}[/]"),
+            new Markup(""),
+            new Markup($"[bold white]{Markup.Escape(I18n.T("Made by {0}", About.Author))}[/]"),
+            new Markup($"[#a9b1d6]{Markup.Escape(I18n.T("I've been a software engineer for over 9 years and I'm passionate about programming and drinking coffee/tea while solving the world's problems!"))}[/]"),
+            new Markup(""),
+            links);
+        return new Spectre.Console.Panel(content) { Border = BoxBorder.Rounded, BorderStyle = new Style(Theme.Purple), Expand = true, Padding = new Padding(2, 1) }
+            .Header($" [bold]{I18n.T("About")}[/] ");
+    }
+
+    IRenderable LanguageView()
+    {
+        var rows = new List<IRenderable>();
+        for (int i = 0; i < _languages.Count; i++)
+        {
+            string code = _languages[i];
+            string name = Markup.Escape(I18n.NativeName(code));
+            string inUse = code == I18n.Current ? $"  [#565f89]{Markup.Escape(I18n.T("in use"))}[/]" : "";
+            rows.Add(i == _languageIndex
+                ? new Markup($"[bold #9ece6a]►[/] [bold white]{name}[/] [#737aa2]{code}[/]{inUse}")
+                : new Markup($"  [#a9b1d6]{name}[/] [#737aa2]{code}[/]{inUse}"));
+        }
+        if (rows.Count == 0) rows.Add(new Markup(""));
+        return new Spectre.Console.Panel(new Rows(rows)) { Border = BoxBorder.Rounded, BorderStyle = new Style(Theme.Cyan), Expand = true, Padding = new Padding(2, 1) }
+            .Header($" [bold]{I18n.T("Language")}[/] ");
     }
 
     IRenderable DetailsView()

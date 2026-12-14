@@ -65,6 +65,7 @@ Qué cambia en tu equipo: crea la VM, una clave SSH propia (`~\.ssh\docker-vm_ed
 | `-Shortcuts` | | Crea «Docker VM - Start / Stop / Status» en el escritorio |
 | `-NoActivateContext` | | Crea el contexto `docker-vm` pero no lo deja activo. Omite también la prueba final. Se recuerda al reinstalar y al actualizar; `-ActivateContext` lo deshace |
 | `-NoUpdateCheck` | | El panel no mira en internet si hay una versión nueva de este proyecto |
+| `-Language` | inglés | Idioma del panel y de los scripts, por ejemplo `es`. Se recuerda al reinstalar y al actualizar; también se cambia desde el panel con `F2` (ver [Idiomas](#idiomas)) |
 | `-SkipTest` | | Omite la prueba final, que enciende la VM y deja el panel abierto |
 
 Se puede volver a ejecutar, por ejemplo después de un `git pull` o de mover la carpeta del repositorio (que es la instalación): con el panel cerrado, `install.ps1` a secas reutiliza la VM que ya está instalada y solo rehace la parte de Windows. Si un intento anterior falló a medias y dejó la carpeta de la VM, bórrala antes de repetir. Los cambios en lo que `cloud-init\user-data.yaml` prepara dentro de la VM (archivos, paquetes y comandos) llegan también a una VM que ya existe, a través del panel (ver [Mantener actualizada una VM que ya existe](#mantener-actualizada-una-vm-que-ya-existe)); Docker no se reinicia y dos archivos no se sobrescriben nunca.
@@ -101,9 +102,13 @@ Se abre minimizado al encenderse la VM. El icono lleva un punto de estado: verde
 | `R` | Consumo de procesador, memoria, red y disco (solo contenedores en marcha) |
 | `D` | Detalles (sin variables de entorno) |
 | `A` | Actualizar la lista. Dentro de procesos, consumo y detalles actualizan `Enter` o `A` |
+| `F1` | Acerca de: el proyecto, quién lo hace y enlaces. Ahí, `1` a `4` abren en el navegador el sitio web del autor, su perfil de GitHub, su página de Ko-fi y la página del proyecto, y `Esc` vuelve |
+| `F2` | Idioma: la lista de idiomas disponibles, cada uno con su propio nombre. `↑` `↓` eligen, `Enter` aplica, `Esc` vuelve (ver [Idiomas](#idiomas)) |
 | `Esc` (o `Q`, `Retroceso`, `←`) | Volver al menú |
 | `Ctrl+C` | En el menú: apagar la VM; si hay contenedores en marcha pregunta antes (`S` o `Y` sí, `N` no). En las demás vistas: volver |
 | Cerrar la ventana | Apagar la VM sin preguntar |
+
+`F1` y `F2` aparecen en una segunda línea al pie del menú principal.
 
 Si el contenedor se elimina mientras miras su log, las líneas ya cargadas se quedan en pantalla.
 
@@ -119,9 +124,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\docker-vm.ps1 status    # o s
 
 ## Idiomas
 
-El panel y los scripts están disponibles en inglés, español, portugués, francés y alemán. El idioma sigue al idioma de Windows y, si no hay traducción para él, se usa el inglés. Para forzar uno, define la variable de entorno `VDL_LANG` (por ejemplo `es`) o añade `"language": "es"` a `%LOCALAPPDATA%\docker-vm\config.json`.
+El panel y los scripts están disponibles en inglés, español, portugués, francés y alemán. El inglés es el idioma por defecto, sea cual sea el idioma de Windows.
 
-Para añadir un idioma, copia `lang\es.json` a `lang\<código>.json` y traduce los valores; las claves son los textos en inglés y no deben cambiarse. Si falta una entrada, se muestra el texto en inglés. El chino, el japonés y el coreano todavía no se ofrecen porque la fuente de la consola del panel no tiene glifos para ellos.
+Para cambiarlo, pulsa `F2` en el menú principal del panel: abre la lista de idiomas disponibles, cada uno con su propio nombre. `↑` `↓` eligen, `Enter` aplica y `Esc` vuelve. El cambio se aplica al instante y se recuerda (se guarda como `"language"` en `%LOCALAPPDATA%\docker-vm\config.json`); los scripts usan también ese idioma. Al instalar, `install.ps1 -Language es` hace lo mismo, y se recuerda al reinstalar y al actualizar, como las demás opciones. La variable de entorno `VDL_LANG` (por ejemplo `es`) fuerza un idioma en una sesión de consola o en un solo comando, y tiene prioridad sobre el idioma guardado.
+
+Para añadir un idioma, copia `lang\es.json` a `lang\<código>.json` y traduce los valores; las claves son los textos en inglés y no deben cambiarse. Si falta una entrada, se muestra el texto en inglés. El idioma nuevo aparece solo en la lista del panel. El chino, el japonés y el coreano todavía no se ofrecen porque la fuente de la consola del panel no tiene glifos para ellos.
 
 ## Mantenimiento
 
@@ -234,6 +241,17 @@ No encontré otro proyecto mantenido que combine VMware Workstation en Windows, 
 - **[Vagrant](https://github.com/hashicorp/vagrant) con [vagrant-vmware-desktop](https://github.com/hashicorp/vagrant-vmware-desktop).** Mantenido. Sirve para montar una VM equivalente a mano, sin encendido a demanda ni panel.
 - **[minikube](https://minikube.sigs.k8s.io/docs/drivers/)** lista un controlador para VMware Workstation en Windows, pensado para Kubernetes.
 - **[Lima](https://github.com/lima-vm/lima), [Colima](https://github.com/abiosoft/colima) y [Multipass](https://github.com/canonical/multipass)** no usan VMware Workstation en Windows.
+
+## Acerca de
+
+VirtualDockerLab lo hace Giaanc.
+
+> ¡Llevo más de 9 años dedicándome a la ingeniería de software y me apasiona programar y tomar café o té mientras resuelvo los problemas del mundo!
+
+- Web: https://giaanc.cl/
+- GitHub: https://github.com/Giaanc
+- Ko-fi, para quien quiera apoyar el proyecto: https://ko-fi.com/giaanc
+- Contacto: contacto@giaanc.cl
 
 ## Licencia
 

@@ -55,7 +55,13 @@ Check 'VDL_LANG comes first, in lower case' ((Get-Language) -ceq 'es')
 $env:VDL_LANG = $null
 Check 'without VDL_LANG: the language in config.json, in lower case' ((Get-Language) -ceq 'pt')
 Remove-Item -LiteralPath $script:ConfigFile
-Check 'without either: the Windows display language' ((Get-Language) -ceq [System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName.ToLowerInvariant())
+Check 'without either: English, whatever the display language of Windows is' ((Get-Language) -ceq 'en')
+New-Item -ItemType Directory -Path $script:LangFolder -Force | Out-Null
+Write-Sample (Join-Path $script:LangFolder 'es.json') '{}'
+Write-Sample (Join-Path $script:LangFolder 'pt.json') '{}'
+Write-Sample (Join-Path $script:LangFolder 'notes.txt') 'x'
+Check 'Get-AvailableLanguages: English first, then the tables of the lang folder' ((@(Get-AvailableLanguages) -join ',') -ceq 'en,es,pt')
+Remove-Item -LiteralPath (Join-Path $script:LangFolder 'es.json'), (Join-Path $script:LangFolder 'pt.json'), (Join-Path $script:LangFolder 'notes.txt') -Force
 
 Write-Host 'Translations (T)'
 $env:VDL_LANG = 'xx'

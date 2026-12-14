@@ -18,6 +18,8 @@ Parameters:
   -NoActivateContext  creates the Docker context "docker-vm" but does not make it the active one (remembered)
   -ActivateContext    undoes an earlier -NoActivateContext
   -NoUpdateCheck      the panel will not look online for a new version of this project
+  -Language           language of the panel and of the scripts, for example es (by default, English; it can
+                      also be changed later in the panel with F2)
   -SkipTest           does not run the final test (which starts the VM)
 
 It can be run again (for example after a git pull): if a VM is already installed it is reused and only the Windows side is redone.
@@ -36,10 +38,13 @@ param(
     [switch]$NoActivateContext,
     [switch]$ActivateContext,   # undoes an earlier -NoActivateContext, which is remembered
     [switch]$NoUpdateCheck,
+    [string]$Language,
     [switch]$SkipTest,
     [switch]$ClosePanel   # internal use by update.ps1: closes the panel without stopping the VM so that it can be rebuilt
 )
 $ErrorActionPreference = 'Stop'
+# The language asked for applies from the first message of this installation on (and to the scripts it calls).
+if ($Language) { $env:VDL_LANG = $Language.Trim().ToLowerInvariant() }
 . (Join-Path $PSScriptRoot 'scripts\common.ps1')
 $scripts = Join-Path $PSScriptRoot 'scripts'
 
@@ -107,6 +112,7 @@ if ($NoActivateContext -and $ActivateContext) { throw (T 'Pass -NoActivateContex
 if ($NoActivateContext) { $configure.NoActivateContext = $true }
 if ($ActivateContext) { $configure.ActivateContext = $true }
 if ($PSBoundParameters.ContainsKey('NoUpdateCheck')) { $configure.NoUpdateCheck = [bool]$NoUpdateCheck }
+if ($Language) { $configure.Language = $Language }
 & (Join-Path $scripts 'configure-windows.ps1') @configure
 
 # ---------------------------------------------------------------- test
