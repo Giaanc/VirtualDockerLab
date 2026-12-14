@@ -1,7 +1,8 @@
 <#
-sync-vm.ps1 (VirtualDockerLab) - Brings the files this project keeps inside the VM (the services, the updater,
-the dnsmasq configuration) up to date with the installed version. cloud-init writes those files only once, when
-the VM is created; this script is what makes a later version of the project reach a VM that already exists.
+sync-vm.ps1 (VirtualDockerLab) - Brings what this project keeps inside the VM up to date with the installed
+version: its files (the services, the updater, the dnsmasq configuration) and, through one of those files, the
+setup script docker-vm-setup, the packages and commands it needs. cloud-init does all that only once, when the VM
+is created; this script is what makes a later version of the project reach a VM that already exists.
 
 The panel runs it by itself every time it opens (-IfNeeded -Quiet), so there is normally no need to run it:
   powershell -ExecutionPolicy Bypass -File .\scripts\sync-vm.ps1
@@ -10,7 +11,8 @@ The panel runs it by itself every time it opens (-IfNeeded -Quiet), so there is 
   -Vmx, -Ip   a VM other than the installed one
 
 It needs the VM running. Docker is not restarted, and /etc/docker/daemon.json and /etc/docker-vm-update.conf are
-written only if they are missing, because the user may have edited them.
+written only if they are missing, because the user may have edited them. If the setup script fails (a package
+that cannot be downloaded, for example) the VM is not marked as up to date and it is tried again next time.
 Exit code: 0 the VM already had the files of this version; 3 they have just been brought up to date; 2 the VM is
 not running; 1 error.
 Compatible with Windows PowerShell 5.1. ASCII only.
@@ -75,6 +77,9 @@ try {
     $ErrorActionPreference = 'Stop'
     $result = "$($output | Where-Object { $_ -like 'vdl-sync:*' } | Select-Object -First 1)"
     if ($code -ne 0 -or $result -notmatch '^vdl-sync: ok written=(\d+) removed=(\d+)') {
+        if ($result -like '*docker-vm-setup failed*') {
+            throw (T 'The setup inside the VM failed (a package could not be installed, or a service could not be enabled). It will be tried again; its log is {0} inside the VM.' '/var/log/docker-vm-setup.log')
+        }
         $detail = $result
         if (-not $detail) { $detail = "ssh: $code" }
         throw (T 'The files inside the VM could not be brought up to date: {0}' $detail)

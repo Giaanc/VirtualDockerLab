@@ -19,11 +19,6 @@ users:
       - {{PUBLIC_KEY}}
 ssh_pwauth: false
 package_update: true
-packages:
-  - ca-certificates
-  - curl
-  - dnsmasq
-  - netcat-openbsd
 write_files:
   # Docker's internal networks kept away from 172.16.0.0/12, which is where company networks and VPNs usually are.
   # A single DNS server (dnsmasq): with two, Alpine (musl) images query both and host.docker.internal fails now and then.
@@ -221,18 +216,99 @@ write_files:
 
       [Install]
       WantedBy=multi-user.target
+  # What the VM needs besides its files: packages, Docker's repository and its services. cloud-init runs it on the
+  # first boot (runcmd, below) and sync-vm.ps1 runs it again in a VM that already exists whenever a newer version
+  # of the project changed it. That is how a package or a command added later reaches every VM: add it here.
+  - path: /usr/local/sbin/docker-vm-setup
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # docker-vm-setup - Installs the packages and enables the services the Docker VM needs.
+      # It runs on the first boot and again every time a newer version of the project changes it, so every step
+      # checks before it acts: it only does what is missing and can be run any number of times.
+      # It never restarts Docker. Log: /var/log/docker-vm-setup.log
+      BASE="ca-certificates curl dnsmasq netcat-openbsd"
+      DOCKER="docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
+      LOG=/var/log/docker-vm-setup.log
+      POLICY=/usr/sbin/policy-rc.d
+      export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+      OPTS="-o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+
+      # The packages of the list that are not installed.
+      missing() {
+        for p in "$@"; do
+          dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || printf '%s ' "$p"
+        done
+      }
+
+      # A VM where Docker is already running is in use: nothing below may restart it.
+      if systemctl is-active --quiet docker; then IN_USE=1; else IN_USE=0; fi
+      RC=0
+      {
+        echo "=== $(date -Is) start (docker running: $IN_USE)"
+        # What an interrupted run may have left behind.
+        if grep -qs "docker-vm-setup" "$POLICY"; then rm -f "$POLICY"; fi
+
+        systemctl daemon-reload
+        systemctl enable docker-vm-announce.service || RC=1
+        # On the first boot Windows is told where the VM is (ARP) before the long part starts.
+        [ $IN_USE -eq 1 ] || systemctl start docker-vm-announce.service
+
+        NEED=$(missing $BASE)
+        if [ -n "$NEED" ]; then
+          echo "installing: $NEED"
+          apt-get $OPTS update && apt-get $OPTS install -y $NEED || RC=1
+        fi
+
+        # Docker's repository. It is left alone if some file already points to it: an Ubuntu release upgrade
+        # writes it in its own way.
+        if [ ! -s /etc/apt/keyrings/docker.asc ]; then
+          install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc && chmod a+r /etc/apt/keyrings/docker.asc || RC=1
+        fi
+        if ! grep -rqs "download.docker.com" /etc/apt/sources.list.d/; then
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
+        fi
+
+        NEED=$(missing $DOCKER)
+        if [ -n "$NEED" ]; then
+          echo "installing: $NEED"
+          # With Docker in use, installing one of its packages must not restart it: no service is started or
+          # restarted during this installation (the same device the Docker update at boot uses).
+          if [ $IN_USE -eq 1 ] && [ ! -e "$POLICY" ]; then printf '#!/bin/sh\n# docker-vm-setup\nexit 101\n' > "$POLICY"; chmod 755 "$POLICY"; fi
+          apt-get $OPTS update && apt-get $OPTS install -y $NEED || RC=1
+          if grep -qs "docker-vm-setup" "$POLICY"; then rm -f "$POLICY"; fi
+        fi
+
+        systemctl enable docker || RC=1
+        if [ $IN_USE -eq 0 ]; then
+          systemctl start docker || RC=1
+          # dnsmasq listens on Docker's bridge, which exists only now.
+          systemctl restart dnsmasq || RC=1
+        fi
+        # Enabled without starting it: on the first boot the timer would compete with this script for apt's locks.
+        systemctl enable docker-vm-update.timer docker-vm-update-docker.service || RC=1
+        echo "=== $(date -Is) end (exit code $RC)"
+      } >> "$LOG" 2>&1
+      exit $RC
+  # It runs as a service so that it is not tied to whoever asked for it: an installation of packages finishes even
+  # if the SSH session that started it ends, and a second request waits for the run in progress.
+  - path: /etc/systemd/system/docker-vm-setup.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Install the packages and enable the services the Docker VM needs
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/docker-vm-setup
+      # Installing packages can take a while on a slow connection.
+      TimeoutStartSec=30min
 runcmd:
   - systemctl daemon-reload
-  - systemctl enable --now docker-vm-announce.service
-  - install -m 0755 -d /etc/apt/keyrings
-  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-  - chmod a+r /etc/apt/keyrings/docker.asc
-  - echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
-  - apt-get update
-  - DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-  - systemctl enable --now docker
-  - systemctl restart dnsmasq
-  # At the very end and without starting it: that way it does not compete with this installation for apt's locks.
-  - systemctl enable docker-vm-update.timer docker-vm-update-docker.service
+  # Packages, Docker and the services: see /usr/local/sbin/docker-vm-setup above.
+  - systemctl start docker-vm-setup.service
   # create-vm.ps1 waits for this file to consider the VM ready.
   - touch /var/lib/cloud/instance/docker-vm-ready

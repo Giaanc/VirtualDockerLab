@@ -6,8 +6,11 @@
 # VM created by an older version ends up with the same files as a new one. scripts\sync-vm.ps1 fills in the two
 # values below, sends the script to the VM through SSH and runs it there as root.
 #
-# What it does not do: it does not run the commands of the template again (Docker is neither reinstalled nor
-# restarted), and it never overwrites the files the user may have edited (KEEP_IF_PRESENT).
+# What it does not do: it does not restart Docker, and it never overwrites the files the user may have edited
+# (KEEP_IF_PRESENT).
+#
+# Packages and commands are covered too: one of those files is the setup script (docker-vm-setup), which this
+# script runs after writing the files. A package or a command that a later version adds there reaches the VM.
 #
 # It can be run any number of times: a second run finds nothing to change.
 import base64
@@ -24,6 +27,7 @@ SIGNATURE = "@@SIGNATURE@@"    # identifies this version of the files; kept in S
 ROOT = os.environ.get("VDL_SYNC_ROOT", "/")
 
 SIGNATURE_FILE = "/var/lib/docker-vm/files-signature"
+SETUP_UNIT = "/etc/systemd/system/docker-vm-setup.service"
 
 # Written only if missing: the user may have changed them (registry mirrors, the update interval).
 KEEP_IF_PRESENT = ("/etc/docker/daemon.json", "/etc/docker-vm-update.conf")
@@ -88,6 +92,14 @@ def main():
         return 1
     data = yaml.safe_load(base64.b64decode(USER_DATA).decode("utf-8")) or {}
 
+    # From here until the end the VM is in between two versions, so it stops counting as up to date: a run that
+    # fails halfway would otherwise leave the new files under the old signature, and going back to the old version
+    # of the project would then find the signature it expects and change nothing.
+    try:
+        os.remove(real(SIGNATURE_FILE))
+    except OSError:
+        pass
+
     # The interval the user had set in a 1.0.0 VM, read before its file is removed.
     legacy_days = None
     match = re.search(r"^DIAS=(\d+)\s*$", read(LEGACY_CONF) or "", re.M)
@@ -126,22 +138,24 @@ def main():
             os.remove(real(path))
             removed.append(path)
 
-    units_touched = [p for p in written + removed if p.startswith("/etc/systemd/system/")]
-    if units_touched:
+    if ROOT == "/":
         systemctl("daemon-reload")
         for unit in LEGACY_UNITS:
             systemctl("reset-failed", unit)
 
-    # The same units the template enables when the VM is created. A timer is also started: its unit says when it fires.
-    for command in data.get("runcmd") or []:
-        match = re.match(r"^systemctl enable(?: --now)? ((?:docker-vm-[\w@.-]+ ?)+)$", command if isinstance(command, str) else "")
-        if not match:
-            continue
-        for unit in match.group(1).split():
-            systemctl("enable", unit)
-            if unit.endswith(".timer"):
-                changed = "/etc/systemd/system/" + unit in written
-                systemctl("restart" if changed else "start", unit)
+    # Packages and commands. One of the files above is the setup script, which installs and enables whatever is
+    # missing; it is run through its service, so it finishes even if this SSH session ends and a run already in
+    # progress is waited for. If it fails the signature is not written, and the whole thing is tried again later.
+    if ROOT == "/" and os.path.exists(SETUP_UNIT):
+        if systemctl("start", "docker-vm-setup.service") != 0:
+            print("vdl-sync: error docker-vm-setup failed, see /var/log/docker-vm-setup.log in the VM")
+            return 1
+
+    # The setup script enables the timers but does not start them (on a first boot that would be too early).
+    for entry in data.get("write_files") or []:
+        unit = os.path.basename(entry["path"])
+        if entry["path"].startswith("/etc/systemd/system/") and unit.endswith(".timer"):
+            systemctl("restart" if entry["path"] in written else "start", unit)
 
     if any(p.startswith("/etc/dnsmasq.d/") or "/dnsmasq.service.d/" in p for p in written):
         systemctl("try-restart", "dnsmasq")

@@ -232,7 +232,9 @@ static class VmFiles
             {
                 var stdout = p.StandardOutput.ReadToEndAsync();
                 var stderr = p.StandardError.ReadToEndAsync();
-                if (!p.WaitForExit(120_000))
+                // Long enough for a package that a new version needs to be downloaded and installed. If it is not, the
+                // installation goes on inside the VM anyway and the next attempt finds it done.
+                if (!p.WaitForExit(600_000))
                 {
                     try { p.Kill(true); } catch { }
                     PanelLog.Write(I18n.T("The files inside the VM could not be brought up to date (code {0}): {1}", -1, I18n.T("timed out")));

@@ -1,5 +1,10 @@
 # VirtualDockerLab changelog
 
+## 2.2.0
+
+- Packages and commands now reach an existing VM too, not only files. What the template ran once on the first boot (install the base packages, set up Docker's repository, install Docker, enable the services) is now a script inside the VM, `/usr/local/sbin/docker-vm-setup`, run by `docker-vm-setup.service`. A new VM runs it on its first boot and an existing one runs it when the panel brings it up to date, so there is a single source for both: a package or a command that a later version adds to the script reaches every VM. Every step checks before it acts, so it can run any number of times. It never restarts Docker, not even when one of Docker's packages has to be installed.
+- A setup that fails (a package that cannot be downloaded, for example) is retried instead of leaving the VM marked as up to date: `sync-vm.ps1` reports the error and exits with code 1, and the panel tries again, a few times two minutes apart and then every time it opens. The log is `/var/log/docker-vm-setup.log` inside the VM. The panel now waits up to 10 minutes for the synchronization (it was 2).
+
 ## 2.1.1
 
 - Fixed: an update or reinstall started within a few seconds of the panel opening failed with "Could not compile the launcher", because the launcher that had just opened the panel was still running and its file could not be overwritten. The installer now waits for it.

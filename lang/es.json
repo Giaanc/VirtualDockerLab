@@ -212,6 +212,7 @@
   "The ports that containers publish are on the IP of the VM, not on localhost.": "Los puertos que publiquen los contenedores están en la IP de la VM, no en localhost.",
   "The public key does not have the expected format.": "La clave pública no tiene el formato esperado.",
   "The public key {0} is missing.": "Falta la clave pública {0}.",
+  "The setup inside the VM failed (a package could not be installed, or a service could not be enabled). It will be tried again; its log is {0} inside the VM.": "Falló la preparación dentro de la VM (no se pudo instalar un paquete o habilitar un servicio). Se volverá a intentar; su registro es {0} dentro de la VM.",
   "The snapshot \"{0}\" is kept in case a problem shows up in the next few days.": "La instantánea \"{0}\" se conserva por si aparece algún problema en los próximos días.",
   "The update opened in another window.": "Se abrió la actualización en otra ventana.",
   "The upgrade did not finish: {0}": "La migración no terminó: {0}",
