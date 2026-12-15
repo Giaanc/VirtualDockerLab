@@ -45,15 +45,15 @@ if (-not (Test-Path -LiteralPath $Folder)) { New-Item -ItemType Directory -Path 
 $Folder = (Resolve-Path -LiteralPath $Folder).ProviderPath
 $vmFolder = Join-Path $Folder $Name
 $vmx = Join-Path $vmFolder "$Name.vmx"
-$doneMarker = Join-Path $vmFolder 'created-by-docker-vm.txt'
-$legacyDoneMarker = Join-Path $vmFolder 'creada-por-docker-vm.txt'   # the name 1.0.0 gave it
+# uninstall.ps1 looks for this file (Test-VmMarker) before deleting a VM without asking.
+$doneMarker = Join-Path $vmFolder $script:VmMarker
 # The data folder is deleted on uninstall: the VM cannot live there.
 $dataFolder = $script:DataFolder.TrimEnd('\')
 if ($vmFolder.TrimEnd('\') -ieq $dataFolder -or $vmFolder.StartsWith($dataFolder + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
     throw (T 'The VM cannot be created inside {0} (that folder is deleted on uninstall). Choose another one with -VmFolder.' $dataFolder)
 }
 if (Test-Path -LiteralPath $vmFolder) {
-    if ((Test-Path -LiteralPath $doneMarker) -or (Test-Path -LiteralPath $legacyDoneMarker)) {
+    if (Test-VmMarker $vmx) {
         throw (T 'A finished VM already exists in {0}. To use it: install.ps1 -ExistingVmx "{1}".' $vmFolder $vmx)
     }
     throw ((T '{0} already exists, but it is an earlier attempt that did not finish. To start over, stop it and delete it:' $vmFolder) + "`r`n" +

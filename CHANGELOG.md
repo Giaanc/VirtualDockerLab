@@ -1,5 +1,10 @@
 # VirtualDockerLab changelog
 
+## 2.3.2
+
+- Fixed: `uninstall.ps1 -DeleteVm` deleted whatever VM `config.json` pointed at without asking, including one the installer had not created (a VM made some other way and connected with `install.ps1 -ExistingVmx`, for example). It now deletes without asking only a VM that has the file the installer leaves in the ones it creates (`created-by-docker-vm.txt`); for any other it asks for the typed confirmation, and keeps the VM in a session that cannot ask. A VM whose `.vmx` cannot be found is never deleted, and with `-DeleteVm -DeleteKey` the SSH key is kept if VMware could not delete the VM.
+- Every version published from now on gets its GitHub release by itself: a workflow creates it when `VERSION` changes on `main`, with that version's section of this file as its notes. Installations are not affected: they compare `VERSION`, not the releases.
+
 ## 2.3.1
 
 - The Activity list of the panel reads like a log: what happened first is on top and the newest line is at the bottom (it was the other way round). When the lines do not all fit, the oldest ones go out of sight.

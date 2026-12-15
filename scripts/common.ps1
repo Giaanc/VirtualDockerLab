@@ -17,6 +17,9 @@ $script:ConfigFile     = Join-Path $script:DataFolder 'config.json'
 $script:SshKey         = Join-Path $env:USERPROFILE '.ssh\docker-vm_ed25519'
 $script:BeginMarker    = '# >>> docker-vm (managed by install.ps1; remove it with uninstall.ps1) >>>'
 $script:EndMarker      = '# <<< docker-vm <<<'
+# File create-vm.ps1 leaves in the folder of a VM once it has finished creating it, and the name 1.0.0 gave it.
+$script:VmMarker       = 'created-by-docker-vm.txt'
+$script:LegacyVmMarker = 'creada-por-docker-vm.txt'
 # Translations used by T: lang\<code>.json in the repository root, and the table loaded from it on first use
 # ($null = not loaded yet; setting it back to $null makes the next T load it again).
 $script:LangFolder     = if ($PSScriptRoot) { Join-Path (Split-Path -Parent $PSScriptRoot) 'lang' } else { $null }
@@ -141,6 +144,23 @@ function Get-NormalPath([string]$Path) {
 function Test-VmRunning([string]$Vmrun, [string]$Vmx) {
     $wanted = Get-NormalPath $Vmx
     return [bool](Invoke-NativeOutput $Vmrun @('-T', 'ws', 'list') | Where-Object { (Get-NormalPath $_) -eq $wanted })
+}
+
+function Test-VmMarker([string]$Vmx) {
+    # True when the folder of that .vmx holds the file create-vm.ps1 leaves there: the VM was created by this project.
+    # config.json can point at any .vmx (install.ps1 -ExistingVmx takes whatever path it is given), so this is what
+    # tells a VM of ours from somebody else's before deleting it.
+    # A path that cannot even be looked at (a drive that does not exist, characters Windows does not allow) is a "no",
+    # not an error: the answer decides whether something gets deleted.
+    if (-not $Vmx) { return $false }
+    try {
+        $folder = Split-Path -Parent $Vmx
+        if (-not $folder) { return $false }
+        foreach ($name in $script:VmMarker, $script:LegacyVmMarker) {
+            if (Test-Path -LiteralPath (Join-Path $folder $name) -PathType Leaf) { return $true }
+        }
+    } catch { }
+    return $false
 }
 
 function Stop-PanelOnly {

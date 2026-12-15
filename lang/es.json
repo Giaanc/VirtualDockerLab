@@ -1,6 +1,7 @@
 {
   "(100 % = one core)": "(100 % = un núcleo)",
   "(closing also shuts it down)": "(cerrar también apaga)",
+  "-DeleteVm does not delete a VM without that file by itself: it has to be confirmed here.": "-DeleteVm no borra por sí solo una VM sin ese archivo: hay que confirmarlo aquí.",
   "A VM is already installed and is reused: {0}": "Ya hay una VM instalada y se reutiliza: {0}",
   "A finished VM already exists in {0}. To use it: install.ps1 -ExistingVmx \"{1}\".": "Ya existe una VM terminada en {0}. Para usarla: install.ps1 -ExistingVmx \"{1}\".",
   "A placeholder was left unreplaced in {0}: {1}": "Queda un marcador sin sustituir en {0}: {1}",
@@ -234,6 +235,7 @@
   "There is nothing to upgrade.": "No hay nada que migrar.",
   "They already match version {0}.": "Ya corresponden a la versión {0}.",
   "They will be stopped.": "Se detendrán.",
+  "This VM does not have the file {0} that the installer leaves in the VMs it creates: it may have been created some other way.": "Esta VM no tiene el archivo {0} que el instalador deja en las VMs que crea: puede que se haya creado de otra forma.",
   "This folder is not a git clone (or git is missing): it cannot update itself.": "Esta carpeta no es un clon de git (o falta git): no se puede actualizar sola.",
   "This window closes in {0} s": "Esta ventana se cierra en {0} s",
   "Time": "Tiempo",

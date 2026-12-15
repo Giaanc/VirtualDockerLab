@@ -1,5 +1,5 @@
 <#
-common.tests.ps1 - Tests of Get-SavedConfig, Get-Language and the translation function T (in scripts\common.ps1).
+common.tests.ps1 - Tests of Get-SavedConfig, Get-Language, the translation function T and Test-VmMarker (in scripts\common.ps1).
 Works only on temporary files: it reads neither the real config.json nor the lang folder of the repository.
 Exits with code 1 if any check fails.
   powershell -ExecutionPolicy Bypass -File .\tests\common.tests.ps1
@@ -126,6 +126,29 @@ Check 'Get-CloudInitText: the text has LF line endings only' (-not $filled.Conta
 Check 'Get-CloudInitText: a placeholder without a value is an error' (Test-Throws { Get-CloudInitText 'user-data.yaml' @{ PUBLIC_KEY = 'x'; GATEWAY_IP = '192.168.50.2' } })
 $guestScript = [System.IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'cloud-init\guest-sync.py'))
 Check 'guest-sync.py: has each of the two values sync-vm.ps1 fills in exactly once, and is ASCII' (([regex]::Matches($guestScript, '"@@USER_DATA@@"').Count -eq 1) -and ([regex]::Matches($guestScript, '"@@SIGNATURE@@"').Count -eq 1) -and ($guestScript -notmatch '[^\x00-\x7F]'))
+
+Write-Host 'The file that marks a VM as created by the installer'
+$ownVm = Join-Path $tmp 'vm own'; $oldVm = Join-Path $tmp 'vm-1.0.0'; $otherVm = Join-Path $tmp 'vm-other'; $folderVm = Join-Path $tmp 'vm-folder'
+foreach ($d in $ownVm, $oldVm, $otherVm, $folderVm) { New-Item -ItemType Directory -Path $d | Out-Null }
+Write-Sample (Join-Path $ownVm 'created-by-docker-vm.txt') 'x'
+Write-Sample (Join-Path $oldVm 'creada-por-docker-vm.txt') 'x'
+Write-Sample (Join-Path $otherVm 'other.vmx') 'x'
+New-Item -ItemType Directory -Path (Join-Path $folderVm 'created-by-docker-vm.txt') | Out-Null
+Check 'a VM folder with the file: created by the installer' (Test-VmMarker (Join-Path $ownVm 'docker-vm.vmx'))
+Check 'the name 1.0.0 gave the file counts too' (Test-VmMarker (Join-Path $oldVm 'docker-vm.vmx'))
+Check 'a VM folder without the file: not created by the installer' (-not (Test-VmMarker (Join-Path $otherVm 'other.vmx')))
+Check 'a folder with the name of the file is not the file' (-not (Test-VmMarker (Join-Path $folderVm 'docker-vm.vmx')))
+Check 'a .vmx in a folder that does not exist: no' (-not (Test-VmMarker (Join-Path $tmp 'missing\docker-vm.vmx')))
+Check 'no path, or a name without a folder: no, and no error' (-not (Test-Throws { Test-VmMarker ''; Test-VmMarker $null; Test-VmMarker 'docker-vm.vmx' }) -and -not (Test-VmMarker '') -and -not (Test-VmMarker $null) -and -not (Test-VmMarker 'docker-vm.vmx'))
+$noDrive = [string](([char[]]'ZYXWVUTSRQPONMLKJIHGFED') | Where-Object { -not (Test-Path -LiteralPath "${_}:\") } | Select-Object -First 1)
+Check 'a drive that does not exist: no, and no error' ($noDrive -and -not (Test-Throws { Test-VmMarker "${noDrive}:\vm\docker-vm.vmx" }) -and -not (Test-VmMarker "${noDrive}:\vm\docker-vm.vmx"))
+Check 'characters Windows does not allow in a path: no, and no error' (-not (Test-Throws { Test-VmMarker 'C:\a<b>|"c\docker-vm.vmx' }) -and -not (Test-VmMarker 'C:\a<b>|"c\docker-vm.vmx'))
+$bracketVm = Join-Path $tmp 'vm [1]'; New-Item -ItemType Directory -Path $bracketVm | Out-Null
+Check 'a folder with [ ] in its name and no file: no' (-not (Test-VmMarker (Join-Path $bracketVm 'docker-vm.vmx')))
+Write-Sample (Join-Path $bracketVm 'created-by-docker-vm.txt') 'x'
+Check 'a folder with [ ] in its name and the file: yes' (Test-VmMarker (Join-Path $bracketVm 'docker-vm.vmx'))
+# Renaming the file would make uninstall.ps1 stop recognizing the VMs that already exist.
+Check 'the names are the ones the VMs already created carry' ($script:VmMarker -ceq 'created-by-docker-vm.txt' -and $script:LegacyVmMarker -ceq 'creada-por-docker-vm.txt')
 
 $env:VDL_LANG = $savedLang
 $script:Translations = $null
