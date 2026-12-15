@@ -78,7 +78,9 @@ try {
         try { $r = Read-Host ('   ' + (T 'Update now? (y/N)')) } catch { }
         # The "yes" letter of the user's language, and "y" in any language.
         $yesLetter = [regex]::Escape((T 'y'))
-        if ($r -notmatch "^(y|$yesLetter)") { Write-Note (T 'Not updating.'); Exit-Script 0 }
+        # As a string: with a redirected input that has run out Read-Host returns nothing, and "nothing" is not a "no"
+        # for -notmatch (it would update without anybody having answered).
+        if ("$r" -notmatch "^(y|$yesLetter)") { Write-Note (T 'Not updating.'); Exit-Script 0 }
     }
 
     if ($mustDownload) {

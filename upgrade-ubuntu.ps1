@@ -14,6 +14,7 @@ Each run moves up one LTS release (from 24.04 to 26.04, for example).
   powershell -ExecutionPolicy Bypass -File .\upgrade-ubuntu.ps1                  asks before starting
   powershell -ExecutionPolicy Bypass -File .\upgrade-ubuntu.ps1 -CheckOnly       only says whether there is a newer LTS
   powershell -ExecutionPolicy Bypass -File .\upgrade-ubuntu.ps1 -DeleteSnapshot  deletes the snapshot of a previous upgrade
+                                                                                 (if the VM is running, asks before shutting it down)
   -Yes   does not ask        -Vmx, -Ip   a VM other than the installed one
 
 Does not need administrator rights. Compatible with Windows PowerShell 5.1. ASCII only.
@@ -86,10 +87,31 @@ function Get-VmState {
 if ($DeleteSnapshot) {
     $found = Get-Snapshots
     if ($found.Count -eq 0) { Write-Note (T 'There are no upgrade snapshots.'); exit 0 }
-    if (Test-Running) { Write-Note (T 'Shutting the VM down to delete the snapshot.'); Stop-Vm 'soft' }
-    foreach ($s in $found) {
-        if ((Invoke-Vmrun @('deleteSnapshot', $Vmx, $s)) -eq 0) { Write-Done (T 'Snapshot deleted: {0}' $s) } else { Write-Warn (T 'Could not delete: {0}' $s) }
+    if (Test-Running) {
+        # Shutting the VM down cuts off whatever its containers are doing: that is asked first, unless -Yes was given.
+        if (-not $Yes) {
+            Write-Note (T 'The VM is running: to delete the snapshot it has to be shut down, and that stops its containers.')
+            $r = $null
+            try { $r = Read-Host ('   ' + (T 'Shut it down and delete the snapshot? (y/N)')) } catch { }
+            # Nobody to ask: in a -NonInteractive session Read-Host fails, and with a redirected input that has run out
+            # it returns nothing (and "nothing" would pass the -notmatch below as if it were a "yes"). A running VM is
+            # not shut down without an answer, and the caller has to see that nothing was deleted: it ends as an error.
+            if ($null -eq $r) {
+                throw (T 'The VM is running and this session cannot ask whether to shut it down. Nothing has been deleted. Run it again with -Yes, or with the VM shut down.')
+            }
+            # The "yes" letter of the user's language, and "y" in any language.
+            $yesLetter = [regex]::Escape((T 'y'))
+            if ($r -notmatch "^(y|$yesLetter)") { Write-Note (T 'Nothing has been deleted: the VM is still running.'); exit 0 }
+        }
+        Write-Note (T 'Shutting the VM down to delete the snapshot.')
+        Stop-Vm 'soft'
     }
+    $failed = $false
+    foreach ($s in $found) {
+        if ((Invoke-Vmrun @('deleteSnapshot', $Vmx, $s)) -eq 0) { Write-Done (T 'Snapshot deleted: {0}' $s) } else { Write-Warn (T 'Could not delete: {0}' $s); $failed = $true }
+    }
+    # A snapshot that is still there is not a success for whoever looks at the exit code.
+    if ($failed) { exit 1 }
     exit 0
 }
 
@@ -145,7 +167,9 @@ if (-not $Yes) {
     try { $r = Read-Host ('   ' + (T 'Start? (y/N)')) } catch { }
     # The "yes" letter of the user's language, and "y" in any language.
     $yesLetter = [regex]::Escape((T 'y'))
-    if ($r -notmatch "^(y|$yesLetter)") { Write-Note (T 'Not upgrading.'); if (-not $wasRunning) { Stop-Vm 'soft' }; exit 0 }
+    # As a string: with a redirected input that has run out Read-Host returns nothing, and "nothing" is not a "no" for
+    # -notmatch (the upgrade would start without anybody having answered).
+    if ("$r" -notmatch "^(y|$yesLetter)") { Write-Note (T 'Not upgrading.'); if (-not $wasRunning) { Stop-Vm 'soft' }; exit 0 }
 }
 
 # ---------------------------------------------------------------- 2. snapshot
@@ -297,9 +321,10 @@ rm -f "/var/lib/docker-vm/upgrade.$PHASE"
 } finally {
     # This is also run on Ctrl+C: the VM must not be left half upgraded.
     if ($upgradingMarker) { Remove-Item -LiteralPath $upgradingMarker -Force -ErrorAction SilentlyContinue }
-    if (-not $success) { Undo-Upgrade $reason }
+    # The exit is in here because on Ctrl+C PowerShell runs this block and nothing after it: with the exit after the
+    # block, an interrupted upgrade ended with exit code 0, as if it had gone well.
+    if (-not $success) { Undo-Upgrade $reason; exit 1 }
 }
-if (-not $success) { exit 1 }
 
 Stop-Vm 'soft'
 Write-Host ''

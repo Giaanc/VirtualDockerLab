@@ -107,11 +107,15 @@ if ($DeleteKey -or $vmDeleted) {
 } else { Write-Note (T 'The key is kept: {0}' $script:SshKey) }
 
 Write-Step (T 'Shortcuts and data')
+# A profile whose Desktop folder does not exist gets an empty path here: then there are no shortcuts to remove, and
+# joining a name to it would be an error that stops the uninstall before the data folder is cleaned.
 $desktop = [Environment]::GetFolderPath('Desktop')
-# Current names, then the ones 1.0.0 used.
-foreach ($n in 'Start', 'Stop', 'Status', 'Encender', 'Apagar', 'Estado') {
-    $lnk = Join-Path $desktop "Docker VM - $n.lnk"
-    if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force }
+if ($desktop) {
+    # Current names, then the ones 1.0.0 used.
+    foreach ($n in 'Start', 'Stop', 'Status', 'Encender', 'Apagar', 'Estado') {
+        $lnk = Join-Path $desktop "Docker VM - $n.lnk"
+        if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force }
+    }
 }
 # From the data folder only what is known to belong to docker-vm is deleted, never the whole folder blindly.
 # Each file under its current name and under the one 1.0.0 used.

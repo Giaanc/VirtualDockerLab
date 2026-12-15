@@ -6,8 +6,6 @@ Docker Engine on Windows inside a VMware Workstation VM that powers on by itself
 
 ![The VirtualDockerLab panel](docs/img/panel-menu.png)
 
-*The screenshots were taken with the Spanish translation.*
-
 ## Why
 
 Docker Desktop needs the Windows hypervisor (WSL2 or Hyper-V). Once the hypervisor is loaded, all of Windows runs virtualized whether you are using Docker or not: it costs performance in games and gets in the way of other virtualization software. This project puts the Docker engine in a VMware VM that only runs while you use it.
@@ -176,7 +174,7 @@ powershell -ExecutionPolicy Bypass -File .\upgrade-ubuntu.ps1 -CheckOnly   # say
 powershell -ExecutionPolicy Bypass -File .\upgrade-ubuntu.ps1              # migrates, with a way back
 ```
 
-Before touching anything it takes a VMware snapshot. Then it upgrades Ubuntu, reboots and checks that Docker works and that every image, container and volume is still there. If anything fails, or if you interrupt the script with `Ctrl+C`, it reverts to the snapshot and the VM is left as it was. While it runs, `docker` commands do not power the VM on. If it succeeds, the snapshot is kept until you delete it with `upgrade-ubuntu.ps1 -DeleteSnapshot`. It takes 15 to 45 minutes.
+Before touching anything it takes a VMware snapshot. Then it upgrades Ubuntu, reboots and checks that Docker works and that every image, container and volume is still there. If anything fails, or if you interrupt the script with `Ctrl+C`, it reverts to the snapshot and the VM is left as it was. While it runs, `docker` commands do not power the VM on. If it succeeds, the snapshot is kept until you delete it with `upgrade-ubuntu.ps1 -DeleteSnapshot`; deleting it needs the VM shut down, so if it is running the script asks before shutting it down (`-Yes` skips the question). It takes 15 to 45 minutes.
 
 ## Limits
 

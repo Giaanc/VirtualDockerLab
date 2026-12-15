@@ -4,9 +4,7 @@ Docker Engine en Windows dentro de una VM de VMware Workstation que se enciende 
 
 [English](README.md)
 
-![El panel de VirtualDockerLab](docs/img/panel-menu.png)
-
-*Las capturas se hicieron con la traducción al español.*
+![El panel de VirtualDockerLab](docs/img/panel-menu.es.png)
 
 Dentro de Windows las piezas se llaman `docker-vm`: la VM, el alias SSH, el contexto de Docker y el panel.
 
@@ -114,7 +112,7 @@ Si el contenedor se elimina mientras miras su log, las líneas ya cargadas se qu
 
 La ventana recuerda su posición, su tamaño y su monitor. Para usar iconos propios, deja tres archivos `docker-vm-running.ico`, `docker-vm-stopping.ico` y `docker-vm-stopped.ico` en `%LOCALAPPDATA%\docker-vm\icons\`.
 
-![Log en vivo de un contenedor](docs/img/panel-log.png)
+![Log en vivo de un contenedor](docs/img/panel-log.es.png)
 
 ### A mano
 
@@ -176,7 +174,7 @@ powershell -ExecutionPolicy Bypass -File .\upgrade-ubuntu.ps1 -CheckOnly   # dic
 powershell -ExecutionPolicy Bypass -File .\upgrade-ubuntu.ps1              # migra, con vuelta atrás
 ```
 
-Antes de tocar nada toma una instantánea de VMware. Después actualiza Ubuntu, reinicia y comprueba que Docker funciona y que siguen todas las imágenes, contenedores y volúmenes. Si algo falla, o si interrumpes el script con `Ctrl+C`, vuelve a la instantánea y la VM queda como estaba. Mientras dura, los comandos `docker` no encienden la VM. Si sale bien, la instantánea se conserva hasta que la borres con `upgrade-ubuntu.ps1 -DeleteSnapshot`. Tarda entre 15 y 45 minutos.
+Antes de tocar nada toma una instantánea de VMware. Después actualiza Ubuntu, reinicia y comprueba que Docker funciona y que siguen todas las imágenes, contenedores y volúmenes. Si algo falla, o si interrumpes el script con `Ctrl+C`, vuelve a la instantánea y la VM queda como estaba. Mientras dura, los comandos `docker` no encienden la VM. Si sale bien, la instantánea se conserva hasta que la borres con `upgrade-ubuntu.ps1 -DeleteSnapshot`; para borrarla la VM tiene que estar apagada, así que si está encendida el script pregunta antes de apagarla (`-Yes` evita la pregunta). Tarda entre 15 y 45 minutos.
 
 ## Límites
 

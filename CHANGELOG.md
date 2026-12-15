@@ -1,5 +1,13 @@
 # VirtualDockerLab changelog
 
+## 2.3.3
+
+- `upgrade-ubuntu.ps1 -DeleteSnapshot` no longer shuts a running VM down without asking: it asks first, because that stops its containers (`-Yes` skips the question). In a session that cannot ask it stops with an error instead of shutting the VM down. It also ends with exit code 1 if a snapshot could not be deleted.
+- Fixed: an Ubuntu upgrade interrupted with `Ctrl+C` went back to the snapshot, as it should, but ended with exit code 0, as if it had worked. It now ends with exit code 1.
+- Fixed: with the input redirected and already used up (a scheduled task, `< NUL`), `upgrade-ubuntu.ps1` and `update.ps1` took the missing answer to their "(y/N)" question as a yes and went ahead. Now nothing happens without an answer.
+- Fixed: `uninstall.ps1` stopped halfway with an error when the user's profile has no Desktop folder.
+- New screenshots in the README, taken from the current panel: in English in `README.md` and in Spanish in `README.es.md`.
+
 ## 2.3.2
 
 - Fixed: `uninstall.ps1 -DeleteVm` deleted whatever VM `config.json` pointed at without asking, including one the installer had not created (a VM made some other way and connected with `install.ps1 -ExistingVmx`, for example). It now deletes without asking only a VM that has the file the installer leaves in the ones it creates (`created-by-docker-vm.txt`); for any other it asks for the typed confirmation, and keeps the VM in a session that cannot ask. A VM whose `.vmx` cannot be found is never deleted, and with `-DeleteVm -DeleteKey` the SSH key is kept if VMware could not delete the VM.
