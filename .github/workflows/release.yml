@@ -1,0 +1,64 @@
+# Creates the GitHub release of a version when the VERSION file changes on main.
+#
+# The tag is v<VERSION>, the title "VirtualDockerLab <VERSION>" and the notes are that version's section of
+# CHANGELOG.md. A version that already has a release is left alone, so running this again is harmless; it can also
+# be started by hand from the Actions tab.
+#
+# Installations do not depend on it: update.ps1 and the panel compare the VERSION file, not the releases.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Started by hand from another branch it would tag a commit that is not on main.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Create the release for the version in VERSION
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # The two files are read through the API at the commit that was pushed. Nothing is checked out, so this
+          # workflow uses no action from outside: only the gh program the runner already has.
+          fetch() { gh api -H 'Accept: application/vnd.github.raw' "repos/$GH_REPO/contents/$1?ref=$GITHUB_SHA"; }
+
+          version="$(fetch VERSION | tr -d '[:space:]')"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::VERSION does not hold a version like 1.2.3: '$version'"
+            exit 1
+          fi
+          tag="v$version"
+
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists: nothing to do."
+            exit 0
+          fi
+
+          # The notes: what CHANGELOG.md has between "## <version>" and the next "## " heading. Both programs read
+          # their input to the end, so the one writing to them never finds the pipe closed (it would fail the step).
+          fetch CHANGELOG.md |
+            awk -v v="$version" '{ sub(/\r$/, "") } /^## / { found = (!seen && $2 == v); if (found) seen = 1; next } found { print }' |
+            sed -e '/./,$!d' > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no section \"## $version\": add it, then run this workflow by hand."
+            exit 1
+          fi
+
+          gh release create "$tag" --target "$GITHUB_SHA" --title "VirtualDockerLab $version" --notes-file notes.md --latest
+          echo "Created release $tag."

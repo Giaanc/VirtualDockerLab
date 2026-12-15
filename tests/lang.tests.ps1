@@ -33,7 +33,7 @@ $scriptTexts = New-Object 'System.Collections.Generic.HashSet[string]' ([System.
 $panelTexts  = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
 $notLiteral = @()
 $scripts = Get-ChildItem -LiteralPath $root -Recurse -Filter *.ps1 |
-    Where-Object { $_.FullName.Substring($root.Length) -notmatch '^\\(tests|bin|downloads|panel\\(app|bin|obj))\\' }
+    Where-Object { $_.FullName.Substring($root.Length) -notmatch '^\\(tests|bin|downloads|dev-tools|panel\\(app|bin|obj))\\' }
 foreach ($file in $scripts) {
     $tokens = $null; $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)

@@ -13,6 +13,9 @@
 config.json
 *.log
 
+# Private development tools: test helpers and fixtures that are not part of the project
+/dev-tools/
+
 # Editors
 .vs/
 .vscode/
