@@ -1,5 +1,10 @@
 # VirtualDockerLab changelog
 
+## 2.3.4
+
+- Every `docker` command uses much less CPU and answers sooner while the VM is running. Before each connection SSH started PowerShell only to check that the VM was on; now a small program does it (`bin\check-running.exe`, built on your machine like the rest) and PowerShell only runs when there is something to do: start the VM, open the panel or wait for a shutdown. Measured on one connection: from 364 to 70 ms of CPU, and from 0.41 to 0.21 s. It shows most with tools that call `docker` many times in a row, such as test suites.
+- If the path of the project's folder has spaces, accented letters or symbols, the check still goes through PowerShell, as before.
+
 ## 2.3.3
 
 - `upgrade-ubuntu.ps1 -DeleteSnapshot` no longer shuts a running VM down without asking: it asks first, because that stops its containers (`-Yes` skips the question). In a session that cannot ask it stops with an error instead of shutting the VM down. It also ends with exit code 1 if a snapshot could not be deleted.

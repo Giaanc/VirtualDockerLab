@@ -28,9 +28,10 @@ if (-not (Test-Ip $Ip)) { throw (T 'Invalid IP: {0}' $Ip) }
 if (-not (Test-Path -LiteralPath $Vmx)) { throw (T '{0} does not exist' $Vmx) }
 $Vmx = (Resolve-Path -LiteralPath $Vmx).ProviderPath
 $launcher = Join-Path $root 'bin\start-minimized.exe'
+$checker = Join-Path $root 'bin\check-running.exe'
 $panel = Join-Path $root 'panel\app\panel-docker-vm.exe'
 $vmScript = Join-Path $root 'scripts\docker-vm.ps1'
-if (-not (Test-Path -LiteralPath $launcher) -or -not (Test-Path -LiteralPath $panel)) {
+if (-not (Test-Path -LiteralPath $launcher) -or -not (Test-Path -LiteralPath $checker) -or -not (Test-Path -LiteralPath $panel)) {
     throw (T 'The compiled files are missing. Run scripts\build.ps1 first.')
 }
 
@@ -75,7 +76,7 @@ $activate = [bool]$cfg.activateContext
 Write-Step (T 'SSH aliases and automatic start')
 [void](Initialize-SshKey)
 $sshFile = Join-Path $env:USERPROFILE '.ssh\config'
-[void](Update-SshConfig -Path $sshFile -Block (Get-SshBlock $Ip $vmScript))
+[void](Update-SshConfig -Path $sshFile -Block (Get-SshBlock $Ip $vmScript $checker))
 Write-Done (T '{0} (aliases {1} and {2}; previous copy in config.docker-vm.bak)' $sshFile $script:SshAlias $script:PanelAlias)
 
 # ---------------------------------------------------------------- 3. Docker

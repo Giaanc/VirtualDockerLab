@@ -277,7 +277,10 @@ function ConvertTo-EncodedCommand([string]$Command) {
     return [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($Command))
 }
 
-function Get-SshBlock([string]$Ip, [string]$ScriptPath) {
+function Get-SshBlock([string]$Ip, [string]$ScriptPath, [string]$CheckerPath) {
+    # $CheckerPath is bin\check-running.exe. It is used only if its path can be written without quotes: SSH runs the
+    # command through cmd.exe (the client of Windows) or sh (the one of Git), and no quoting of a path with spaces works
+    # in both. With any other path, the line calls PowerShell with an encoded command: it does the same, more slowly.
     # PowerShell single quotes: the typographic ones count too, not only the apostrophe.
     $escapedPath = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($ScriptPath)
     $command = "`$ProgressPreference = 'SilentlyContinue'; & '$escapedPath' start; exit `$LASTEXITCODE"
@@ -285,6 +288,8 @@ function Get-SshBlock([string]$Ip, [string]$ScriptPath) {
     # Full path of powershell.exe: with just "powershell", cmd.exe would first run a powershell.cmd found in the
     # folder docker is called from (for example, someone else's freshly cloned repository).
     $powershell = (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe').Replace('\', '/')
+    $check = "$powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand $b64"
+    if ($CheckerPath -cmatch '^[A-Za-z]:[\\/][A-Za-z0-9_.\\/-]+$') { $check = $CheckerPath.Replace('\', '/') }
     $l = @()
     $l += $script:BeginMarker
     $l += "Host $($script:SshAlias) $($script:PanelAlias)"
@@ -299,11 +304,12 @@ function Get-SshBlock([string]$Ip, [string]$ScriptPath) {
     $l += '    ServerAliveCountMax 3'
     $l += ''
     $l += '# Starts the VM before connecting if it is stopped (used by docker and ssh). The docker-vm-panel alias does'
-    $l += '# not start it: the panel uses it, and the panel only exists while the VM is running. The command is encoded'
-    $l += '# (base64 of UTF-16) so it does not depend on quoting; it runs scripts\docker-vm.ps1 start from the install folder.'
+    $l += '# not start it: the panel uses it, and the panel only exists while the VM is running. The command runs'
+    $l += '# scripts\docker-vm.ps1 start from the install folder: directly, encoded (base64 of UTF-16) so it does not depend on'
+    $l += '# quoting, or through bin\check-running.exe, which skips PowerShell when the VM is already running.'
     $l += '# The condition is negated (!exec): only if the command fails (the VM could not or must not be started) does'
     $l += '# the ProxyCommand line apply, which drops the connection at once instead of waiting about a minute for a stopped VM.'
-    $l += "Match originalhost $($script:SshAlias) !exec `"$powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand $b64`""
+    $l += "Match originalhost $($script:SshAlias) !exec `"$check`""
     $l += "    ProxyCommand $powershell -NoProfile -NonInteractive -Command exit 1"
     # "Match all" closes the condition above: without it, whatever comes next in the file (for example the user's
     # general options) would end up applying only to docker-vm.

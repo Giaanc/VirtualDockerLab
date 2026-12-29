@@ -4,7 +4,8 @@ Usage:
   docker-vm.ps1 start    -> starts it without a window if it is off and waits for it to answer
   docker-vm.ps1 stop     -> orderly shutdown (like closing Docker Desktop)
   docker-vm.ps1 status   -> says whether it is running and which containers are running
-~/.ssh/config also calls it (Match ... exec) to start the VM by itself when "docker" is used.
+~/.ssh/config also calls it (Match ... exec) to start the VM by itself when "docker" is used: through
+bin\check-running.exe, which only gets here if the VM is not running and ready, or directly.
 The action names of 1.0.0 (encender, apagar, estado) are still accepted as synonyms.
 Compatible with Windows PowerShell 5.1. ASCII only.
 #>
@@ -153,6 +154,7 @@ function Open-Panel {
 switch ($Action) {
     'start' {
         # Fast path: the VM is already running (VMware leaves a .lck lock in its folder) and answers.
+        # launcher\check-running.cs repeats these conditions to avoid starting PowerShell: change both together.
         # With the VM off nothing is probed before starting it.
         $lockFiles = Join-Path (Split-Path -Parent $vmx) '*.lck'
         # Windows is ending the session (the panel notes it): no program that keeps calling docker should

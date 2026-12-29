@@ -183,6 +183,13 @@ Check 'the command uses the full path of powershell.exe' ($line -match ' !exec "
 Check 'the block ends by closing the condition (Match all)' ($block[$block.Count - 2] -eq 'Match all')
 $next = $block[[array]::IndexOf($block, $line) + 1]
 Check 'if the VM is not started, ProxyCommand (full path) drops the connection' ($next -match '^    ProxyCommand [A-Za-z]:/[^" ]*/System32/WindowsPowerShell/v1\.0/powershell\.exe -NoProfile -NonInteractive -Command exit 1$')
+$fast = Get-SshBlock '192.168.50.10' 'D:\repos\docker-vm\scripts\docker-vm.ps1' 'D:\repos\docker-vm\bin\check-running.exe'
+Check 'with the checker in a plain path, the condition runs it directly, with / and no arguments' (@($fast | Where-Object { $_ -ceq 'Match originalhost docker-vm !exec "D:/repos/docker-vm/bin/check-running.exe"' }).Count -eq 1)
+Check '  and the rest of the block is the same' ((@($fast | Where-Object { $_ -notlike 'Match originalhost*' }) -join '|') -ceq (@($block | Where-Object { $_ -notlike 'Match originalhost*' }) -join '|'))
+foreach ($path in 'D:\my repos\bin\check-running.exe', "D:\O'Brien\bin\check-running.exe", 'D:\100%\bin\check-running.exe', 'D:\a&b\bin\check-running.exe', '\\server\share\bin\check-running.exe', ('D:\a' + [char]0xF1 + 'o\bin\check-running.exe')) {
+    $slow = Get-SshBlock '192.168.50.10' 'C:\path with spaces\scripts\docker-vm.ps1' $path
+    Check "with the checker in [$path], which needs quotes: PowerShell with the encoded command" (($slow -join '|') -ceq ($block -join '|'))
+}
 if (Get-Command ssh -ErrorAction SilentlyContinue) {
     # General options of the user at the top of their file: they must still apply to any server.
     $f = New-Sample "ServerAliveInterval 37`r`nHost vps`r`n    HostName example.org`r`n"

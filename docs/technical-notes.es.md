@@ -15,8 +15,9 @@ Lo que no se ve leyendo el código: por qué cada pieza está hecha así y qué 
 | `scripts/sync-vm.ps1` | Pone al día una VM ya creada, sus archivos, paquetes y comandos: compara una firma guardada en la VM y, si difiere, envía `cloud-init/guest-sync.py` por SSH, que escribe los archivos y arranca la preparación. El panel lo ejecuta cada vez que se abre; también se puede ejecutar a mano. |
 | `scripts/build.ps1`, `scripts/common.ps1`, `scripts/hosts-docker.ps1`, `scripts/install-docker-client.ps1` | Compilación, funciones compartidas, archivo `hosts` de Windows y cliente de Docker sin Docker Desktop. |
 | `install.ps1`, `uninstall.ps1`, `update.ps1`, `upgrade-ubuntu.ps1` | Lo que se ejecuta a mano: instalar, quitar, traer una versión nueva del proyecto y subir la VM a otra LTS de Ubuntu. |
-| `tests/` | Pruebas de lo que modifica archivos del usuario (`~/.ssh/config`, `~/.docker/config.json`, `hosts`). Solo usan archivos temporales. |
+| `tests/` | Pruebas de lo que modifica archivos del usuario (`~/.ssh/config`, `~/.docker/config.json`, `hosts`), de `check-running.exe` y de las traducciones. Solo usan archivos temporales. |
 | `launcher/start-minimized.cs` | Abre el panel minimizado y sin quitar el foco. |
+| `launcher/check-running.cs` | Lo que SSH ejecuta antes de cada comando `docker`: termina en el acto si la VM ya está encendida y llama a `docker-vm.ps1` para todo lo demás. |
 | `panel/` | El panel: aplicación de consola en C# con Spectre.Console. |
 
 Los datos de cada equipo están en `%LOCALAPPDATA%\docker-vm\`: `config.json` (rutas de `vmrun.exe` y del `.vmx`, IP), `panel.log`, `window.txt` (posición de la ventana) y `panel-launched.txt` (marca para no pedir el panel dos veces seguidas).
@@ -28,16 +29,20 @@ Los datos de cada equipo están en `%LOCALAPPDATA%\docker-vm\`: `config.json` (r
 El contexto de Docker `docker-vm` apunta a `ssh://docker-vm`. Cada comando `docker` abre una conexión SSH y, antes de conectar, SSH evalúa esta línea de `~/.ssh/config`:
 
 ```
-Match originalhost docker-vm !exec "powershell ... -EncodedCommand <base64>"
+Match originalhost docker-vm !exec "<carpeta de instalación>/bin/check-running.exe"
     ProxyCommand powershell ... -Command exit 1
 ```
 
-La orden llama a `powershell.exe` por su ruta completa (con solo `powershell`, `cmd.exe` ejecutaría antes un `powershell.cmd` que hubiera en la carpeta desde la que se usa `docker`) y ejecuta `docker-vm.ps1 start`: si la VM responde, termina en ~0,2 s; si está apagada, la enciende con `vmrun start ... nogui` y espera al puerto 22.
+`check-running.exe` resuelve por sí solo el caso habitual: la VM está encendida (existe el `.lck` de VMware), el puerto 22 responde, el panel está abierto y no hay ninguna marca de apagado, de migración o de cierre de sesión. En cualquier otro caso ejecuta `docker-vm.ps1 start` y devuelve su código de salida: el script enciende la VM con `vmrun start ... nogui` y espera al puerto 22, abre el panel, o se niega.
 
-- **Por qué va codificada.** El cliente SSH de Windows ejecuta `exec` con `cmd.exe` y el de Git para Windows con `sh`. No hay forma de entrecomillar una ruta con espacios que valga para los dos (se probaron cuatro variantes). `-EncodedCommand` es una sola palabra sin comillas. `-OutputFormat Text` y `$ProgressPreference = 'SilentlyContinue'` evitan que PowerShell escriba `#< CLIXML` en la salida de error de cada comando.
+- **Por qué un programa y no el script.** Hasta la 2.3.3 la línea llamaba siempre a PowerShell. Arrancar PowerShell solo para ver que la VM ya estaba encendida era la mayor parte de lo que costaba un comando `docker`. Medido con `ssh docker-vm true`, 20 veces cada uno: 364 ms de CPU y 408 ms de espera con el script, 70 ms y 205 ms con el programa. `docker` abre una conexión por comando, y lo que lo llama muchas veces (baterías de pruebas, `docker compose`) tenía varios núcleos ocupados con eso: el Administrador de tareas lo muestra como procesos transitorios.
+- **Tiene que decidir lo mismo que el script.** Las condiciones están en los dos sitios. Si cambia el camino rápido de `docker-vm.ps1 start`, hay que cambiar `check-running.cs` con él (`tests\check-running.tests.ps1` cubre cada condición).
+- **Por qué no una conexión siempre abierta.** Sería aún más rápido, pero el cliente SSH de Windows no puede compartir una conexión (`ControlMaster`), y un túnel dejaría la API de Docker, que equivale a ser administrador de la VM, en un puerto de `localhost` sin contraseña.
+- **Cuando la ruta de la carpeta necesita comillas.** La línea llama entonces directamente a PowerShell, como antes de la 2.3.4: `powershell ... -EncodedCommand <base64>`, por su ruta completa (con solo `powershell`, `cmd.exe` ejecutaría antes un `powershell.cmd` que hubiera en la carpeta desde la que se usa `docker`). Funciona igual, solo que más lento. Para tener la comprobación rápida, deja el proyecto en una ruta que solo tenga letras sin acentos, números, `.`, `_` y `-`.
+- **Por qué va codificada en ese caso.** El cliente SSH de Windows ejecuta `exec` con `cmd.exe` y el de Git para Windows con `sh`. No hay forma de entrecomillar una ruta con espacios que valga para los dos (se probaron cuatro variantes). `-EncodedCommand` es una sola palabra sin comillas. `-OutputFormat Text` y `$ProgressPreference = 'SilentlyContinue'` evitan que PowerShell escriba `#< CLIXML` en la salida de error de cada comando.
 - **Por qué va negada (`!exec`).** Si el script no enciende la VM (no pudo, Windows está cerrando la sesión, hay una migración en marcha), SSH intentaría de todos modos conectar con una VM apagada, y `docker` pasa `ConnectTimeout=30` y reintenta: 66 s medidos hasta ver el error. Con la condición negada, el bloque solo se aplica cuando la orden falla, y su `ProxyCommand` corta la conexión en el acto: `docker` informa en unos 2 s, con el mensaje del script. Cuando la orden termina bien el bloque no se aplica y la conexión es la normal.
 - **`Match all` al final del bloque.** Una línea `Match` abre una condición que dura hasta el siguiente `Host` o `Match`; sin cerrarla, las opciones generales que el usuario tuviera a continuación solo valdrían para `docker-vm`.
-- **Dos alias.** `docker-vm-panel` es idéntico pero no pasa por `Match`: lo usa el panel, que solo existe con la VM encendida. Ahorra ~0,35 s por consulta.
+- **Dos alias.** `docker-vm-panel` es idéntico pero no pasa por `Match`: lo usa el panel, que solo existe con la VM encendida. Se ahorra la comprobación en cada consulta.
 
 ## La espera de un minuto al arrancar (ARP)
 

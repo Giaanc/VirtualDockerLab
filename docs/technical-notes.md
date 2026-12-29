@@ -15,29 +15,34 @@ What you cannot see by reading the code: why each piece is built the way it is, 
 | `scripts/sync-vm.ps1` | Brings an existing VM up to date, files, packages and commands: compares a signature kept in the VM and, if it differs, sends `cloud-init/guest-sync.py` through SSH, which writes the files and starts the setup. The panel runs it every time it opens; it can also be run by hand. |
 | `scripts/build.ps1`, `scripts/common.ps1`, `scripts/hosts-docker.ps1`, `scripts/install-docker-client.ps1` | Build, shared functions, the Windows `hosts` file and the Docker client without Docker Desktop. |
 | `install.ps1`, `uninstall.ps1`, `update.ps1`, `upgrade-ubuntu.ps1` | What you run by hand: install, remove, fetch a new version of the project and move the VM to another Ubuntu LTS. |
-| `tests/` | Tests for the code that modifies the user's own files (`~/.ssh/config`, `~/.docker/config.json`, `hosts`). They only use temporary files. |
+| `tests/` | Tests for the code that modifies the user's own files (`~/.ssh/config`, `~/.docker/config.json`, `hosts`), for `check-running.exe` and for the translations. They only use temporary files. |
 | `launcher/start-minimized.cs` | Opens the panel minimized without taking focus. |
+| `launcher/check-running.cs` | What SSH runs before every `docker` command: returns at once if the VM is already running, and calls `docker-vm.ps1` for everything else. |
 | `panel/` | The panel: a C# console application built with Spectre.Console. |
 
 Per-machine data lives in `%LOCALAPPDATA%\docker-vm\`: `config.json` (paths to `vmrun.exe` and the `.vmx`, IP), `panel.log`, `window.txt` (window position) and `panel-launched.txt` (a marker so the panel is not requested twice in a row).
 
-- **Language.** The translations are the files in `lang\`. English is the default, whatever the Windows display language is; the order is the environment variable `VDL_LANG`, then `language` in `config.json`, then English. The panel applies a change of language (`F2`) without restarting: it reloads the translation table. It writes `config.json` by replacing the file, not by editing it in place, because `docker-vm.ps1`, which SSH runs before every `docker` command, reads that file at any moment and must never find it half written.
+- **Language.** The translations are the files in `lang\`. English is the default, whatever the Windows display language is; the order is the environment variable `VDL_LANG`, then `language` in `config.json`, then English. The panel applies a change of language (`F2`) without restarting: it reloads the translation table. It writes `config.json` by replacing the file, not by editing it in place, because the check SSH runs before every `docker` command reads that file at any moment and must never find it half written.
 
 ## How `docker` reaches the VM
 
 The Docker context `docker-vm` points to `ssh://docker-vm`. Every `docker` command opens an SSH connection and, before connecting, SSH evaluates this line of `~/.ssh/config`:
 
 ```
-Match originalhost docker-vm !exec "powershell ... -EncodedCommand <base64>"
+Match originalhost docker-vm !exec "<install folder>/bin/check-running.exe"
     ProxyCommand powershell ... -Command exit 1
 ```
 
-The command calls `powershell.exe` by its full path (with a bare `powershell`, `cmd.exe` would first run a `powershell.cmd` sitting in the folder `docker` is used from) and runs `docker-vm.ps1 start`: if the VM answers, it returns in about 0.2 s; if it is off, it starts it with `vmrun start ... nogui` and waits for port 22.
+`check-running.exe` answers the usual case by itself: the VM is running (VMware's `.lck` is there), port 22 answers, the panel is open and there is no marker of a shutdown, an upgrade or a session that is ending. In any other case it runs `docker-vm.ps1 start` and returns its exit code: the script starts the VM with `vmrun start ... nogui` and waits for port 22, or opens the panel, or refuses.
 
-- **Why it is encoded.** The Windows SSH client runs `exec` through `cmd.exe` and the one shipped with Git for Windows through `sh`. There is no way to quote a path with spaces that works for both (four variants were tried). `-EncodedCommand` is a single word with no quotes. `-OutputFormat Text` and `$ProgressPreference = 'SilentlyContinue'` keep PowerShell from writing `#< CLIXML` to the error output of every command.
+- **Why a program and not the script.** Until 2.3.3 the line called PowerShell every time. Starting PowerShell only to see that the VM was already running was most of what a `docker` command cost. Measured with `ssh docker-vm true`, 20 runs each: 364 ms of CPU and 408 ms of waiting with the script, 70 ms and 205 ms with the program. `docker` opens one connection per command, and tools that call it many times (test suites, `docker compose`) kept several cores busy with it: Task Manager shows them as short-lived processes.
+- **It must decide the same as the script.** The conditions are repeated in both places. If the fast path of `docker-vm.ps1 start` changes, `check-running.cs` has to change with it (`tests\check-running.tests.ps1` covers each condition).
+- **Why not a connection that stays open.** It would be faster still, but the Windows SSH client cannot share a connection (`ControlMaster`), and a tunnel would leave Docker's API, which amounts to root in the VM, on a `localhost` port with no password.
+- **When the folder's path needs quotes.** The line then calls PowerShell directly, as before 2.3.4: `powershell ... -EncodedCommand <base64>`, by its full path (with a bare `powershell`, `cmd.exe` would first run a `powershell.cmd` sitting in the folder `docker` is used from). It works the same, only slower. To get the fast check, keep the project in a path with only plain letters, digits, `.`, `_` and `-`.
+- **Why it is encoded in that case.** The Windows SSH client runs `exec` through `cmd.exe` and the one shipped with Git for Windows through `sh`. There is no way to quote a path with spaces that works for both (four variants were tried). `-EncodedCommand` is a single word with no quotes. `-OutputFormat Text` and `$ProgressPreference = 'SilentlyContinue'` keep PowerShell from writing `#< CLIXML` to the error output of every command.
 - **Why it is negated (`!exec`).** If the script does not power the VM on (it could not, Windows is ending the session, a migration is running), SSH would still try to connect to a VM that is off, and `docker` passes `ConnectTimeout=30` and retries: 66 s measured before the error shows. With the condition negated, the block only applies when the command fails, and its `ProxyCommand` cuts the connection on the spot: `docker` reports in about 2 s, with the script's message. When the command succeeds the block does not apply and the connection is the normal one.
 - **`Match all` at the end of the block.** A `Match` line opens a condition that lasts until the next `Host` or `Match`; without closing it, any general options the user had right after would only apply to `docker-vm`.
-- **Two aliases.** `docker-vm-panel` is identical but does not go through `Match`: the panel uses it, and the panel only exists while the VM is on. It saves about 0.35 s per query.
+- **Two aliases.** `docker-vm-panel` is identical but does not go through `Match`: the panel uses it, and the panel only exists while the VM is on. It saves the check on every query.
 
 ## The one-minute wait at startup (ARP)
 

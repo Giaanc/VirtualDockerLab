@@ -198,7 +198,7 @@ The details, and what had to be measured so the panel does not steal focus and s
 
 - **Exposure.** The VM is on VMware's NAT network (VMnet8). The Docker engine is reachable only through SSH, and SSH accepts only the key the installer creates (no passwords). Ports published by containers can be reached from Windows and from other VMs on VMnet8, not from your LAN, unless you add port forwarding in VMware's Virtual Network Editor.
 - **The SSH key has no passphrase** (`~\.ssh\docker-vm_ed25519`) so that `docker` works unattended. Any program running as you can use it to get root in the VM (user `dvm` is in the `docker` group and has passwordless `sudo`), which is what access to `docker` already means. It gives no access to Windows files.
-- **What runs on Windows.** The installer adds a marked block at the top of `~\.ssh\config` (the previous version is kept as `config.docker-vm.bak`); its `Match … exec` line runs `scripts\docker-vm.ps1` before each connection, and a scheduled task starts the panel from this folder; the panel, in turn, sends `cloud-init\guest-sync.py` to the VM over SSH and runs it there as root: it writes the template's files and starts the setup script, which installs packages (see [Keeping an existing VM up to date](#keeping-an-existing-vm-up-to-date)). Keep the folder where only your user can write (under your profile, not `C:\docker-vm`).
+- **What runs on Windows.** The installer adds a marked block at the top of `~\.ssh\config` (the previous version is kept as `config.docker-vm.bak`); its `Match … exec` line runs `bin\check-running.exe` before each connection (built on your machine; it calls `scripts\docker-vm.ps1` unless the VM is already running), and a scheduled task starts the panel from this folder; the panel, in turn, sends `cloud-init\guest-sync.py` to the VM over SSH and runs it there as root: it writes the template's files and starts the setup script, which installs packages (see [Keeping an existing VM up to date](#keeping-an-existing-vm-up-to-date)). Keep the folder where only your user can write (under your profile, not `C:\docker-vm`).
 - **Downloads.** The Ubuntu image is checked against `SHA256SUMS` fetched over HTTPS from the same server, without verifying its GPG signature; `-Ova` skips the check. Docker comes from Docker's apt repository, and `-InstallClient` installs Docker's packages from winget. The VM updates its own system and Docker by itself (see [Maintenance](#system-updates-inside-the-vm)).
 - `hosts-docker.ps1` is optional and needs administrator rights; it only changes the `host.docker.internal` and `gateway.docker.internal` lines. `uninstall.ps1 -DeleteVm` permanently deletes the VM with all its images, containers and volumes; it does so without asking only for a VM created by the installer (see [Uninstall](#uninstall)).
 
@@ -218,7 +218,7 @@ The details, and what had to be measured so the panel does not steal focus and s
 powershell -ExecutionPolicy Bypass -File .\tests\all.ps1
 ```
 
-They cover the code that modifies your own files (`~\.ssh\config`, `~\.docker\config.json` and the `hosts` file) and only work on temporary files. They pass on Windows PowerShell 5.1 and PowerShell 7.
+They cover the code that modifies your own files (`~\.ssh\config`, `~\.docker\config.json` and the `hosts` file) and the check that runs before every `docker` command, and only work on temporary files. They pass on Windows PowerShell 5.1 and PowerShell 7.
 
 ## Uninstall
 
